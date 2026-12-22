@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { detectGrid } from "@garden-sketch/core";
   import { go, saveCurrent, store } from "../lib/state.svelte";
   import { toast } from "../lib/toast.svelte";
 
@@ -16,6 +17,10 @@
 
   const project = $derived(store.current);
   let busy = $state(false);
+  let gridBusy = $state(false);
+  let gridError = $state("");
+  let measuring = $state(false);
+  let measurePts = $state<{ x: number; y: number }[]>([]);
 
   function readAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -47,7 +52,8 @@
         ...project.rasters.filter((r) => r.kind !== kind),
         { kind, dataUrl, ...size },
       ];
-      await saveCurrent({ rasters });
+      // новый снимок — старую сетку не тащим
+      await saveCurrent({ rasters, grid: null });
       toast(kind === "plants" ? "Снимок растений добавлен" : "Снимок зданий и дорожек добавлен");
     } catch (err) {
       toast("Не удалось прочитать файл");
@@ -58,9 +64,82 @@
     }
   }
 
+  const plants = $derived(project?.rasters.find((r) => r.kind === "plants"));
+  const other = $derived(project?.rasters.find((r) => r.kind === "other"));
+  const grid = $derived(project?.grid ?? null);
+  const gridRaster = $derived(
+    project?.rasters.find((r) => r.kind === (project?.grid?.kind ?? "plants")) ?? plants,
+  );
+
+  async function ensureGrid() {
+    if (!project || project.grid || gridBusy) return;
+    const raster = project.rasters.find((r) => r.kind === "plants") ?? project.rasters[0];
+    if (!raster) return;
+    gridBusy = true;
+    gridError = "";
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error("image"));
+        i.src = raster.dataUrl;
+      });
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0);
+      const idata = ctx.getImageData(0, 0, c.width, c.height);
+      const g = detectGrid({ width: c.width, height: c.height, data: idata.data });
+      if (!g) {
+        gridError = "Сетка не найдена. Проверьте, что на снимке видна сетка Procreate.";
+      } else {
+        await saveCurrent({ grid: { kind: raster.kind, ...g } });
+        toast("Сетка найдена");
+      }
+    } catch (err) {
+      console.error(err);
+      gridError = "Не удалось обработать снимок.";
+    } finally {
+      gridBusy = false;
+    }
+  }
+
+  $effect(() => {
+    if (step === 2 && project && !project.grid && !gridBusy) void ensureGrid();
+  });
+
+  function measureClick(e: MouseEvent) {
+    if (!measuring || !grid || !gridRaster) return;
+    const el = e.currentTarget as SVGSVGElement;
+    const rect = el.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * gridRaster.width;
+    const y = ((e.clientY - rect.top) / rect.height) * gridRaster.height;
+    if (measurePts.length >= 2) measurePts = [{ x, y }];
+    else measurePts = [...measurePts, { x, y }];
+  }
+
+  const measuredMeters = $derived.by(() => {
+    if (!grid || !project || measurePts.length < 2) return null;
+    const [a, b] = measurePts as [{ x: number; y: number }, { x: number; y: number }];
+    return (Math.hypot(b.x - a.x, b.y - a.y) * project.cellMeters) / grid.cellPx;
+  });
+
+  async function cellBy(delta: number) {
+    if (!project) return;
+    const next = Math.min(10, Math.max(0.5, Math.round((project.cellMeters + delta) * 2) / 2));
+    await saveCurrent({ cellMeters: next });
+  }
+
+  async function setNorth(e: Event) {
+    const value = Number((e.currentTarget as HTMLInputElement).value);
+    await saveCurrent({ northDeg: value });
+  }
+
   async function next() {
-    await saveCurrent({ step: Math.min(7, step + 1) });
-    go(`#/plan/${id}/step/${Math.min(7, step + 1)}`);
+    const target = Math.min(7, step + 1);
+    await saveCurrent({ step: target });
+    go(`#/plan/${id}/step/${target}`);
   }
 
   function back() {
@@ -68,8 +147,12 @@
     else go("#/");
   }
 
-  const plants = $derived(project?.rasters.find((r) => r.kind === "plants"));
-  const other = $derived(project?.rasters.find((r) => r.kind === "other"));
+  const canNext = $derived.by(() => {
+    if (!project) return false;
+    if (step === 1) return Boolean(plants);
+    if (step === 2) return Boolean(project.grid);
+    return true;
+  });
 </script>
 
 <div class="screen">
@@ -127,19 +210,95 @@
         <li>Не сдвигая холст, включите здания и дорожки, скройте растения и снимите ещё раз.</li>
       </ol>
     </details>
+  {:else if step === 2}
+    <p class="lead">{project.name}</p>
+
+    {#if gridBusy}
+      <div class="card notice">Ищу сетку на снимке…</div>
+    {:else if gridError}
+      <div class="card notice warn">{gridError}</div>
+    {:else if grid && gridRaster}
+      <div class="card status">Сетка найдена: шаг {grid.cellPx.toFixed(0)} px · {project.cellMeters} м в клетке</div>
+
+      <div class="plan-wrap">
+        <img src={gridRaster.dataUrl} alt="План с найденной сеткой" />
+        <svg
+          viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
+          role="presentation"
+          onclick={measureClick}
+          class={measuring ? "measuring" : ""}
+        >
+          {#each grid.linesX as x}
+            <line x1={x} y1="0" x2={x} y2={gridRaster.height} />
+          {/each}
+          {#each grid.linesY as y}
+            <line x1="0" y1={y} x2={gridRaster.width} y2={y} />
+          {/each}
+          {#if measurePts.length > 0}
+            {#each measurePts as p}
+              <circle cx={p.x} cy={p.y} r={10} class="pt" />
+            {/each}
+            {#if measurePts.length === 2}
+              <line class="measure" x1={measurePts[0].x} y1={measurePts[0].y} x2={measurePts[1].x} y2={measurePts[1].y} />
+            {/if}
+          {/if}
+        </svg>
+      </div>
+
+      <div class="card row">
+        <span>Одна клетка</span>
+        <div class="stepper">
+          <button aria-label="Меньше" onclick={() => cellBy(-0.5)}>−</button>
+          <strong>{project.cellMeters} м</strong>
+          <button aria-label="Больше" onclick={() => cellBy(0.5)}>+</button>
+        </div>
+      </div>
+
+      <div class="card row">
+        <span>Север на плане</span>
+        <div class="north">
+          <span class="arrow" style={`transform: rotate(${project.northDeg}deg)`}>↑</span>
+          <input
+            type="range"
+            min="-180"
+            max="180"
+            step="15"
+            value={project.northDeg}
+            oninput={setNorth}
+            aria-label="Поворот севера"
+          />
+        </div>
+      </div>
+
+      <button class="btn block measure-btn" onclick={() => { measuring = !measuring; measurePts = []; }}>
+        {measuring ? "Закончить проверку" : "Проверить по известному расстоянию"}
+      </button>
+      {#if measuring}
+        <div class="card notice">
+          {#if measurePts.length === 0}
+            Коснитесь двух точек, между которыми знаете расстояние.
+          {:else if measuredMeters === null}
+            Отметьте вторую точку.
+          {:else}
+            <strong>{measuredMeters.toFixed(2).replace(".", ",")} м</strong> между точками
+          {/if}
+        </div>
+      {/if}
+    {:else}
+      <div class="card notice">Нет снимка растений — вернитесь на шаг 1.</div>
+    {/if}
   {:else}
     <div class="card soon">
       <h2>Шаг {step} — впереди</h2>
       <p class="muted">
-        Каркас приложения готов, шаги 2–7 добавляются следующими частями разработки.
-        Сейчас работает загрузка снимков и сохранение плана на устройстве.
+        Каркас приложения готов, шаги 3–7 добавляются следующими частями разработки.
       </p>
     </div>
   {/if}
 </div>
 
 <div class="bottom-bar">
-  <button class="btn primary block" onclick={next} disabled={step === 1 && !plants}>{step === 7 ? "Готово" : "Дальше"}</button>
+  <button class="btn primary block" onclick={next} disabled={!canNext}>{step === 7 ? "Готово" : "Дальше"}</button>
 </div>
 
 <style>
@@ -169,4 +328,25 @@
   .how summary { font-weight: 600; cursor: pointer; }
   .how ol { margin: 10px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.55; color: var(--muted); }
   .soon { margin-top: 8px; display: grid; gap: 8px; }
+  .notice { margin-bottom: 12px; color: var(--muted); font-size: 14px; }
+  .notice.warn { color: var(--warn); }
+  .status { margin-bottom: 10px; font-weight: 600; color: var(--accent); }
+  .plan-wrap { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #fff; margin-bottom: 12px; }
+  .plan-wrap img { display: block; width: 100%; height: auto; }
+  .plan-wrap svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .plan-wrap svg.measuring { cursor: crosshair; }
+  .plan-wrap svg line { stroke: rgba(35, 84, 180, 0.45); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg line.measure { stroke: #b26a1f; stroke-width: 2.4; stroke-dasharray: 6 4; }
+  .plan-wrap svg circle.pt { fill: rgba(178, 106, 31, 0.9); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+  .stepper { display: flex; align-items: center; gap: 10px; }
+  .stepper button {
+    width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--surface); font-size: 22px; cursor: pointer;
+  }
+  .stepper strong { min-width: 52px; text-align: center; }
+  .north { display: flex; align-items: center; gap: 10px; }
+  .arrow { font-size: 22px; display: inline-block; color: var(--accent); }
+  .north input { width: 130px; }
+  .measure-btn { margin-bottom: 10px; }
 </style>

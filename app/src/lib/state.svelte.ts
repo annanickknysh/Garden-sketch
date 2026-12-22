@@ -50,6 +50,7 @@ export async function createProject(name: string): Promise<Project> {
     rasters: [],
     cellMeters: 2,
     northDeg: 0,
+    grid: null,
     createdAt: now,
     updatedAt: now,
   };

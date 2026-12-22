@@ -11,6 +11,18 @@ export interface Raster {
   height: number;
 }
 
+export interface GridInfo {
+  kind: "plants" | "other";
+  cellPx: number;
+  cellX: number;
+  cellY: number;
+  offsetX: number;
+  offsetY: number;
+  linesX: number[];
+  linesY: number[];
+  confidence: number;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -21,6 +33,8 @@ export interface Project {
   cellMeters: number;
   /** поворот севера, градусы; 0 — вверху */
   northDeg: number;
+  /** найденная сетка снимка */
+  grid?: GridInfo | null;
   createdAt: string;
   updatedAt: string;
 }
