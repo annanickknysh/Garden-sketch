@@ -46,6 +46,7 @@
   let zoom = $state(1);
   let panX = $state(0);
   let panY = $state(0);
+  let wrapW = $state(0);
   let dragMode = $state<"plant" | "shape" | "vertex" | null>(null);
   let dragVertex = $state(-1);
   const activePointers = new Map<number, { x: number; y: number }>();
@@ -118,6 +119,9 @@
   const grid = $derived(project?.grid ?? null);
   const gridRaster = $derived(
     project?.rasters.find((r) => r.kind === (project?.grid?.kind ?? "plants")) ?? plants,
+  );
+  const s0 = $derived(
+    gridRaster && wrapW ? Math.min(wrapW / gridRaster.width, wrapW / gridRaster.height) : 0,
   );
 
   async function rasterPixels(dataUrl: string) {
@@ -414,6 +418,17 @@
       .filter(Boolean)
       .join(" · ") || "Ничего не найдено",
   );
+  const shortSummary = $derived(
+    [
+      nPlants ? `растений ${nPlants}` : "",
+      nPonds ? `прудов ${nPonds}` : "",
+      nPaths ? `дорожек ${nPaths}` : "",
+      nBuildings ? `зданий ${nBuildings}` : "",
+      nContours ? `контуров ${nContours}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "ничего не найдено",
+  );
   const pending = $derived(objects.filter((o) => o.confidence < 0.6));
   const tooManyRings = $derived(objects.length > 45);
   const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
@@ -499,8 +514,24 @@
   }
 
   function canvasStyle(): string {
-    return `transform: translate(${panX}px, ${panY}px) scale(${zoom});`;
+    if (!gridRaster || !s0) return `transform: translate(${panX}px, ${panY}px) scale(${zoom});`;
+    const w = (gridRaster.width * s0).toFixed(2);
+    const h = (gridRaster.height * s0).toFixed(2);
+    return `width:${w}px;height:${h}px;transform: translate(${panX}px, ${panY}px) scale(${zoom});`;
   }
+
+  function centerView() {
+    if (!gridRaster || !wrapW || !s0) return;
+    zoom = 1;
+    panX = (wrapW - gridRaster.width * s0) / 2;
+    panY = (wrapW - gridRaster.height * s0) / 2;
+  }
+
+  $effect(() => {
+    if (wrapW && gridRaster) {
+      centerView();
+    }
+  });
 
   function polyArea(poly: { x: number; y: number }[]): number {
     let s = 0;
@@ -529,9 +560,8 @@
   }
 
   function resetView() {
-    zoom = 1;
-    panX = 0;
-    panY = 0;
+    cancelAnimationFrame(anim);
+    centerView();
   }
 
   function capture(e: PointerEvent) {
@@ -553,7 +583,7 @@
       const a = pts[0]!;
       const b = pts[1]!;
       const el = e.currentTarget as SVGSVGElement;
-      const r = el.getBoundingClientRect();
+      const r = (el.closest(".plan-wrap") ?? el).getBoundingClientRect();
       gesture = {
         kind: "pinch",
         dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
@@ -651,7 +681,7 @@
       const b = pts[1]!;
       const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       const el = e.currentTarget as SVGSVGElement;
-      const r = el.getBoundingClientRect();
+      const r = (el.closest(".plan-wrap") ?? el).getBoundingClientRect();
       const next = Math.min(6, Math.max(0.7, gesture.zoom0 * (dist / gesture.dist)));
       const k = next / gesture.zoom0;
       const mx = (a.x + b.x) / 2 - r.left - gesture.cx;
@@ -1050,14 +1080,14 @@
     const w = wrap.clientWidth;
     const h = wrap.clientHeight;
     if (!w || !h) return;
-    const s0 = w / gridRaster.width;
+    const sc = Math.min(w / gridRaster.width, h / gridRaster.height);
     const b = boxPx(o);
-    const bx = (b.x + b.w / 2) * s0;
-    const by = (b.y + b.h / 2) * s0;
+    const bx = (b.x + b.w / 2) * sc;
+    const by = (b.y + b.h / 2) * sc;
     // масштаб: объект занимает не больше ~45 % меньшей стороны видимой части
     const visW = Math.min(w, window.innerWidth - 24);
     const visH = Math.min(h, window.innerHeight - 140);
-    const target = Math.min(10, Math.max(1, (Math.min(visW, visH) * 0.45) / Math.max(4, b.w * s0)));
+    const target = Math.min(10, Math.max(1, (Math.min(visW, visH) * 0.45) / Math.max(4, b.w * sc)));
     // куда в координатах .plan-wrap должен попасть объект: центр видимой части плана
     const vL = Math.max(rect.left, 0);
     const vR = Math.min(rect.right, window.innerWidth);
@@ -1091,6 +1121,8 @@
   async function waitForScroll() {
     const wrap = document.querySelector(".plan-wrap");
     if (!wrap) return;
+    const r = wrap.getBoundingClientRect();
+    if (r.top >= 0 && r.bottom <= window.innerHeight - 84) return;
     wrap.scrollIntoView({ block: "center" });
     let last = window.scrollY;
     let stable = 0;
@@ -1346,48 +1378,55 @@
       <div class="card notice">Нет снимка растений — вернитесь на шаг 1.</div>
     {/if}
   {:else if step === 3}
-    <p class="lead">{project.name}</p>
-
     {#if ringsBusy}
       <div class="card notice">Ищу растения на снимке…</div>
     {:else if ringsError}
       <div class="card notice warn">{ringsError}</div>
     {:else if project.objects && gridRaster}
-      <div class="card status">{summary}</div>
+      <div class="stat-line">{project.name} · {shortSummary}</div>
 
       {#if tooManyRings}
-        <div class="card notice warn">
-          Похоже, в снимок попали слои с веточками или заливками — они дают лишние кольца.
-          Скройте эти слои в Procreate, снимите заново и замените снимок на шаге 1.
-        </div>
+        <details class="card how tip">
+          <summary>Много лишних колец? Скройте слои с веточками</summary>
+          <p class="muted">
+            Похоже, в снимок попали слои с веточками или заливками — они дают лишние кольца. Скройте их в
+            Procreate, снимите заново и замените снимок на шаге 1.
+          </p>
+        </details>
       {/if}
 
-      {#if reviewObj}
-        <div class="card review">
-          <div class="row">
-            <strong>Проверьте {Math.min(reviewIdx + 1, pending.length)} из {pending.length}</strong>
-            <span class="muted">№ {objects.indexOf(reviewObj) + 1} · {sizeLabel(reviewObj)}</span>
+      <div class="review-slot">
+        {#if reviewObj}
+          <div class="card review">
+            <div class="row">
+              <strong>Проверьте {Math.min(reviewIdx + 1, pending.length)} из {pending.length}</strong>
+              <span class="muted">№ {objects.indexOf(reviewObj) + 1} · {sizeLabel(reviewObj)}</span>
+            </div>
+            <div class="review-actions">
+              {#if reviewing}
+                <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
+                <button class="btn" onclick={skipReview}>Пропустить</button>
+                <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
+                <button class="btn" onclick={() => (reviewing = false)}>Пауза</button>
+              {:else}
+                <button class="btn" onclick={startReview}>Начать проверку</button>
+                <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
+              {/if}
+            </div>
           </div>
-          <div class="review-actions">
-            {#if reviewing}
-              <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
-              <button class="btn" onclick={skipReview}>Пропустить</button>
-              <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
-              <button class="btn" onclick={() => (reviewing = false)}>Пауза</button>
-            {:else}
-              <button class="btn" onclick={startReview}>Начать проверку</button>
-              <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
-            {/if}
-          </div>
-        </div>
-      {/if}
+        {:else}
+          <div class="card status">Сомнительных не осталось — все объекты подтверждены.</div>
+        {/if}
+      </div>
 
       <div class="tools" role="toolbar" aria-label="Инструменты">
         <button class={tool === "select" ? "tool active" : "tool"} onclick={() => setTool("select")}>Выбрать</button>
         <button class={tool === "circle" ? "tool active" : "tool"} onclick={() => setTool("circle")}>＋ Круг</button>
         <button class={tool === "contour" ? "tool active" : "tool"} onclick={() => setTool("contour")}>Контур</button>
         <button class={tool === "path" ? "tool active" : "tool"} onclick={() => setTool("path")}>Дорожка</button>
-        {#if tool === "circle"}
+        {#if tool === "select"}
+          <span class="muted hint">Коснись объекта — откроются кнопки; пустое место — сдвиг, два пальца — масштаб</span>
+        {:else if tool === "circle"}
           <span class="muted hint">Коснись плана — добавится круг 1,2 м</span>
         {:else if tool === "contour"}
           <span class="muted hint">Коснись плана в углах контура, затем «Готово»</span>
@@ -1396,63 +1435,11 @@
         {/if}
       </div>
 
-      {#if draft.length}
-        <div class="card review">
-          <div class="row">
-            <strong>{tool === "contour" ? "Контур" : "Дорожка"}</strong>
-            <span class="muted">точек: {draft.length}</span>
-          </div>
-          <div class="review-actions">
-            <button
-              class="btn"
-              onclick={finishDraft}
-              disabled={tool === "contour" ? draft.length < 3 : draft.length < 2}
-            >
-              Готово
-            </button>
-            <button class="btn" onclick={() => (draft = draft.slice(0, -1))}>Убрать точку</button>
-            <button class="btn" onclick={() => (draft = [])}>Сбросить</button>
-          </div>
-        </div>
-      {/if}
 
-      {#if selected}
-        <div class="card review">
-          <div class="row">
-            <strong
-              >№ {objects.indexOf(selected) + 1} ·
-              {selected.kind === "plant"
-                ? "Растение"
-                : selected.kind === "pond"
-                  ? "Пруд"
-                  : selected.kind === "path"
-                    ? "Дорожка"
-                    : selected.kind === "building"
-                      ? "Здание"
-                      : "Контур"}</strong
-            >
-            <span class="muted">{sizeLabel(selected)}</span>
-          </div>
-          <div class="review-actions">
-            {#if selected.kind === "plant"}
-              <button class="btn" onclick={() => resizeSelected(0.9)}>− Размер</button>
-              <button class="btn" onclick={() => resizeSelected(1.1)}>＋ Размер</button>
-              {#if selected.innerDiameterPx}
-                <button class="btn" onclick={unlinkSelected}>Разорвать связь</button>
-              {:else}
-                <button class="btn" onclick={linkNearest}>Связать с ближайшим</button>
-              {/if}
-            {:else if selected.kind === "path" && selected.linePx}
-              <button class="btn" onclick={() => resizeWidth(0.9)}>− Ширина</button>
-              <button class="btn" onclick={() => resizeWidth(1.1)}>＋ Ширина</button>
-            {/if}
-            <button class="btn danger" onclick={deleteSelected}>Удалить</button>
-            <button class="btn" onclick={() => (selectedId = null)}>Готово</button>
-          </div>
-        </div>
-      {/if}
 
-      <div class="plan-wrap">
+
+
+      <div class="plan-wrap square" bind:clientWidth={wrapW}>
         <div class="canvas" style={canvasStyle()}>
         <img src={gridRaster.dataUrl} alt="План с распознанными растениями" />
         <svg
@@ -1516,13 +1503,12 @@
           {/if}
         </svg>
         </div>
-      </div>
-
-      <div class="zoom-row">
-        <button class="tool" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
-        <span class="muted">{Math.round(zoom * 100)}%</span>
-        <button class="tool" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
-        <button class="tool" onclick={resetView}>Весь план</button>
+        <div class="plan-zoom" aria-label="Масштаб плана">
+          <button class="zbtn" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
+          <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
+          <button class="zbtn wide" onclick={resetView}>Весь план</button>
+        </div>
+        <span class="zlabel">{Math.round(zoom * 100)}%</span>
       </div>
 
       <div class="card notice">
@@ -1559,6 +1545,62 @@
           {/each}
         </ol>
       </details>
+      {#if draft.length}
+        <div class="card sheet">
+          <div class="row">
+            <strong>{tool === "contour" ? "Контур" : "Дорожка"}</strong>
+            <span class="muted">точек: {draft.length}</span>
+          </div>
+          <div class="review-actions">
+            <button
+              class="btn"
+              onclick={finishDraft}
+              disabled={tool === "contour" ? draft.length < 3 : draft.length < 2}
+            >
+              Готово
+            </button>
+            <button class="btn" onclick={() => (draft = draft.slice(0, -1))}>Убрать точку</button>
+            <button class="btn" onclick={() => (draft = [])}>Сбросить</button>
+          </div>
+        </div>
+      {/if}
+
+      {#if selected}
+        <div class="card sheet">
+          <div class="row">
+            <strong
+              >№ {objects.indexOf(selected) + 1} ·
+              {selected.kind === "plant"
+                ? "Растение"
+                : selected.kind === "pond"
+                  ? "Пруд"
+                  : selected.kind === "path"
+                    ? "Дорожка"
+                    : selected.kind === "building"
+                      ? "Здание"
+                      : "Контур"}</strong
+            >
+            <span class="muted">{sizeLabel(selected)}</span>
+          </div>
+          <div class="review-actions">
+            {#if selected.kind === "plant"}
+              <button class="btn" onclick={() => resizeSelected(0.9)}>− Размер</button>
+              <button class="btn" onclick={() => resizeSelected(1.1)}>＋ Размер</button>
+              {#if selected.innerDiameterPx}
+                <button class="btn" onclick={unlinkSelected}>Разорвать связь</button>
+              {:else}
+                <button class="btn" onclick={linkNearest}>Связать с ближайшим</button>
+              {/if}
+            {:else if selected.kind === "path" && selected.linePx}
+              <button class="btn" onclick={() => resizeWidth(0.9)}>− Ширина</button>
+              <button class="btn" onclick={() => resizeWidth(1.1)}>＋ Ширина</button>
+            {/if}
+            <button class="btn danger" onclick={deleteSelected}>Удалить</button>
+            <button class="btn" onclick={() => (selectedId = null)}>Готово</button>
+          </div>
+        </div>
+      {/if}
+
     {:else if !(mpp > 0)}
       <div class="card notice">Сначала найдите сетку или задайте масштаб на шаге 2.</div>
     {:else}
@@ -1636,7 +1678,7 @@
   .plan-wrap svg circle.obj.inner { stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
   .plan-wrap svg circle.obj.sel { stroke: #1d4ed8; fill: rgba(29, 78, 216, 0.15); stroke-width: 3; }
   .plan-wrap svg.dragging { touch-action: none; }
-  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
   .tool { min-height: 44px; padding: 0 11px; border-radius: 22px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-size: 14px; font-weight: 600; }
   .tool.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   .tools .hint { flex-basis: 100%; font-size: 13px; }
@@ -1655,8 +1697,39 @@
   .plan-wrap svg circle.handle-pt { fill: #fff; stroke: #1d4ed8; stroke-width: 3; vector-effect: non-scaling-stroke; }
   .plan-wrap .canvas { position: relative; transform-origin: 0 0; }
   .plan-wrap { touch-action: none; }
-  .zoom-row { display: flex; align-items: center; gap: 8px; margin: -4px 0 12px; }
-  .zoom-row .muted { min-width: 46px; text-align: center; }
+  .plan-wrap.square { aspect-ratio: 1 / 1; width: calc(100% - 8px); margin-left: auto; margin-right: auto; }
+  .plan-wrap.square .canvas { position: absolute; left: 0; top: 0; }
+  .plan-wrap.square .canvas img { width: 100%; height: 100%; }
+  .review-slot { min-height: 106px; margin-bottom: 8px; }
+  .review-slot .card.review { padding: 12px; gap: 6px; }
+  .review-slot .review-actions .btn { min-height: 42px; padding: 0 8px; font-size: 13px; }
+  .stat-line {
+    font-size: 13px; font-weight: 700; color: var(--accent); margin: 0 0 6px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .card.tip { margin-bottom: 8px; padding: 8px 12px; }
+  .card.tip summary { font-size: 13px; font-weight: 600; color: var(--warn); }
+  .plan-zoom {
+    position: absolute; right: 6px; top: 6px; display: flex; flex-wrap: wrap; gap: 6px;
+    justify-content: flex-end; width: 92px; z-index: 6;
+  }
+  .zbtn {
+    width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.92);
+    font-size: 18px; font-weight: 700; color: var(--accent); display: flex; align-items: center; justify-content: center;
+    cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+  .zbtn.wide { width: auto; padding: 0 10px; font-size: 12px; height: 34px; }
+  .zlabel {
+    position: absolute; left: 8px; top: 8px; padding: 2px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.85);
+    font-size: 11px; color: var(--muted); z-index: 5; pointer-events: none;
+  }
+  .review-slot .card { margin-bottom: 0; }
+  .card.sheet {
+    position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 40; margin: 0;
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18); border: 1px solid var(--line); background: #fff;
+  }
+  .card.sheet.review { display: grid; gap: 10px; }
+  .tools .hint { min-height: 18px; }
   .progress .seg { height: 10px; border: 0; padding: 0; border-radius: 2px; background: var(--line); cursor: pointer; }
   .progress .seg.on { background: var(--accent); }
   .progress span { height: 10px; }
