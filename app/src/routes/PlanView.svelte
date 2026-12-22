@@ -1464,7 +1464,28 @@
       <span class="muted">Шаг {step} из 7</span>
       <h1>{titles[step] ?? ""}</h1>
     </div>
-    <button class="icon-btn" aria-label="Инструкция">?</button>
+    <button
+      class="icon-btn next"
+      onclick={next}
+      disabled={!canNext}
+      aria-label={step === 7 ? "Готово" : "Дальше"}
+      title={step === 7 ? "Готово" : "Дальше"}
+    >
+      {#if step === 7}
+        <span aria-hidden="true">✓</span>
+      {:else}
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path
+            d="M5 12h13M13 6l6 6-6 6"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      {/if}
+    </button>
   </header>
 
   <div class="progress">
@@ -2106,24 +2127,7 @@
   {/if}
 </div>
 
-<button
-  class="fab"
-  onclick={next}
-  disabled={!canNext}
-  aria-label={step === 7 ? "Готово" : "Дальше"}
-  title={step === 7 ? "Готово" : "Дальше"}
->
-  <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
-    <path
-      d="M5 12h13M13 6l6 6-6 6"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2.4"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
-  </svg>
-</button>
+
 
 <style>
   .head { display: flex; align-items: center; gap: 8px; }
@@ -2230,7 +2234,7 @@
   }
   .review-slot .card { margin-bottom: 0; }
   .card.sheet {
-    position: fixed; left: 8px; right: 8px; bottom: 84px; z-index: 40; margin: 0;
+    position: fixed; left: 8px; right: 8px; bottom: 10px; z-index: 40; margin: 0;
     box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18); border: 1px solid var(--line); background: #fff;
   }
   .card.sheet.review { display: grid; gap: 10px; }
@@ -2244,7 +2248,7 @@
   .s4-side { display: contents; }
   .s4-table { display: none; }
   .s4-panel {
-    position: fixed; left: 8px; right: 8px; bottom: 84px; z-index: 40; margin: 0; gap: 5px;
+    position: fixed; left: 8px; right: 8px; bottom: 10px; z-index: 40; margin: 0; gap: 5px;
     max-height: 62vh; overflow-y: auto; background: #fff; border: 1px solid var(--line);
     padding: 9px 11px; box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
   }
@@ -2279,17 +2283,14 @@
   .obj-link.cur { background: rgba(47, 93, 58, 0.12); }
   .stat-warn { color: var(--warn); }
   .s4-hint { margin: 8px 4px 0; font-size: 13px; }
-  .fab {
-    position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 45;
-    width: 60px; height: 60px; border-radius: 50%; border: none; padding: 0;
-    background: var(--accent); color: var(--accent-ink); display: grid; place-items: center;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); cursor: pointer;
+  .icon-btn.next {
+    background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+    display: grid; place-items: center; padding: 0;
   }
-  .fab:disabled { opacity: 0.45; cursor: default; }
+  .icon-btn.next:disabled { opacity: 0.45; cursor: default; }
   .s4-empty { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
   .s4-empty .btn { min-height: 44px; padding: 0 14px; font-size: 14px; }
-  .screen { padding-bottom: 96px; }
-  .card.notice { padding-right: 78px; }
+  .screen { padding-bottom: 40px; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
   .lg-item { display: inline-flex; align-items: center; gap: 5px; }
   .lg-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
