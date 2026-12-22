@@ -32,6 +32,9 @@
   let ringsError = $state("");
   let history = $state<PlanObject[][]>([]);
   let reviewIdx = $state(0);
+  let tool = $state<"select" | "circle">("select");
+  let selectedId = $state<string | null>(null);
+  let dragging = $state(false);
   let measuring = $state(false);
   let measurePts = $state<{ x: number; y: number }[]>([]);
 
@@ -264,6 +267,8 @@
   }
 
   const objects = $derived<PlanObject[]>(project?.objects ?? []);
+  const mpp = $derived(project && project.grid ? project.cellMeters / project.grid.cellPx : 0);
+  const selected = $derived(objects.find((o) => o.id === selectedId) ?? null);
   const nPlants = $derived(objects.filter((o) => o.kind === "plant").length);
   const nPonds = $derived(objects.filter((o) => o.kind === "pond").length);
   const nPaths = $derived(objects.filter((o) => o.kind === "path").length);
@@ -279,6 +284,120 @@
   const pending = $derived(objects.filter((o) => o.confidence < 0.6));
   const tooManyRings = $derived(objects.length > 45);
   const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
+
+  function toImg(e: PointerEvent): { x: number; y: number } | null {
+    if (!gridRaster) return null;
+    const el = e.currentTarget as SVGSVGElement;
+    const rect = el.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * gridRaster.width,
+      y: ((e.clientY - rect.top) / rect.height) * gridRaster.height,
+    };
+  }
+
+  function hitObject(x: number, y: number): PlanObject | null {
+    const tol = Math.max(30, (gridRaster?.width ?? 1640) * 0.03);
+    let best: PlanObject | null = null;
+    let bestD = Infinity;
+    for (const o of objects) {
+      if (o.kind !== "plant") continue;
+      const d = Math.hypot(o.cxPx - x, o.cyPx - y);
+      if (d <= Math.max(o.diameterPx / 2, tol) && d < bestD) {
+        best = o;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  async function onPlanPointerDown(e: PointerEvent) {
+    if (step !== 3 || !project) return;
+    const pt = toImg(e);
+    if (!pt) return;
+    const hit = hitObject(pt.x, pt.y);
+    if (hit) {
+      selectedId = hit.id;
+      remember();
+      dragging = true;
+      (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+    if (tool === "circle" && mpp > 0) {
+      remember();
+      // ручное растение: куст 1,2 м по умолчанию
+      const dPx = 1.2 / mpp;
+      const g = project.grid!;
+      const o: PlanObject = {
+        id: crypto.randomUUID(),
+        kind: "plant",
+        cxPx: pt.x,
+        cyPx: pt.y,
+        diameterPx: dPx,
+        cxM: (pt.x - g.offsetX) * mpp,
+        cyM: (pt.y - g.offsetY) * mpp,
+        diameterM: 1.2,
+        confidence: 1,
+      };
+      await saveCurrent({ objects: [...objects, o] });
+      selectedId = o.id;
+      toast("Круг добавлен");
+      return;
+    }
+    selectedId = null;
+  }
+
+  function onPlanPointerMove(e: PointerEvent) {
+    if (!dragging || !selectedId || !project || !project.grid) return;
+    const pt = toImg(e);
+    if (!pt) return;
+    const g = project.grid;
+    const j = project.objects ?? [];
+    const idx = j.findIndex((o) => o.id === selectedId);
+    if (idx < 0) return;
+    const cur = j[idx]!;
+    project.objects = j.map((o, i) =>
+      i === idx
+        ? {
+            ...cur,
+            cxPx: pt.x,
+            cyPx: pt.y,
+            cxM: (pt.x - g.offsetX) * mpp,
+            cyM: (pt.y - g.offsetY) * mpp,
+          }
+        : o,
+    );
+  }
+
+  async function onPlanPointerUp(e: PointerEvent) {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      (e.currentTarget as SVGSVGElement).releasePointerCapture(e.pointerId);
+    } catch {
+      /* уже отпущено */
+    }
+    if (project?.objects) await saveCurrent({ objects: project.objects });
+  }
+
+  async function resizeSelected(factor: number) {
+    if (!selected || !project) return;
+    remember();
+    const d = Math.max(0.2, selected.diameterM * factor);
+    const dPx = d / Math.max(0.0001, mpp);
+    await saveCurrent({
+      objects: objects.map((o) =>
+        o.id === selected.id ? { ...o, diameterPx: dPx, diameterM: d } : o,
+      ),
+    });
+  }
+
+  async function deleteSelected() {
+    if (!selected) return;
+    remember();
+    await saveCurrent({ objects: objects.filter((o) => o.id !== selected.id) });
+    selectedId = null;
+  }
 
   function remember() {
     history = [...history.slice(-29), JSON.parse(JSON.stringify(objects)) as PlanObject[]];
@@ -480,16 +599,55 @@
         </div>
       {/if}
 
+      <div class="tools" role="toolbar" aria-label="Инструменты">
+        <button class={tool === "select" ? "tool active" : "tool"} onclick={() => (tool = "select")}>Выбрать</button>
+        <button class={tool === "circle" ? "tool active" : "tool"} onclick={() => (tool = "circle")}>＋ Круг</button>
+        {#if tool === "circle"}
+          <span class="muted hint">Коснись плана — добавится круг 1,2 м</span>
+        {/if}
+      </div>
+
+      {#if selected}
+        <div class="card review">
+          <div class="row">
+            <strong>{selected.kind === "plant" ? "Растение" : selected.kind === "pond" ? "Пруд" : "Дорожка"}</strong>
+            <span class="muted">
+              {selected.kind === "plant"
+                ? `круг ${selected.diameterM.toFixed(1).replace(".", ",")} м`
+                : selected.kind === "pond"
+                  ? `площадь ${(selected.areaM2 ?? 0).toFixed(1).replace(".", ",")} м²`
+                  : `ширина ${(selected.widthM ?? 0).toFixed(1).replace(".", ",")} м`}
+            </span>
+          </div>
+          <div class="review-actions">
+            {#if selected.kind === "plant"}
+              <button class="btn" onclick={() => resizeSelected(0.9)}>− Размер</button>
+              <button class="btn" onclick={() => resizeSelected(1.1)}>＋ Размер</button>
+            {/if}
+            <button class="btn danger" onclick={deleteSelected}>Удалить</button>
+            <button class="btn" onclick={() => (selectedId = null)}>Готово</button>
+          </div>
+        </div>
+      {/if}
+
       <div class="plan-wrap">
         <img src={gridRaster.dataUrl} alt="План с распознанными растениями" />
-        <svg viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`} role="presentation">
+        <svg
+          viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
+          role="presentation"
+          class={dragging ? "dragging" : ""}
+          onpointerdown={onPlanPointerDown}
+          onpointermove={onPlanPointerMove}
+          onpointerup={onPlanPointerUp}
+          onpointercancel={onPlanPointerUp}
+        >
           {#each project.objects as o (o.id)}
             {#if o.kind === "plant"}
               <circle
                 cx={o.cxPx}
                 cy={o.cyPx}
                 r={o.diameterPx / 2}
-                class={o.confidence < 0.6 ? "obj doubt" : "obj"}
+                class={o.confidence < 0.6 ? "obj doubt" : o.id === selectedId ? "obj sel" : "obj"}
               />
               {#if o.innerDiameterPx}
                 <circle cx={o.cxPx} cy={o.cyPx} r={o.innerDiameterPx / 2} class="obj inner" />
@@ -580,6 +738,12 @@
   .plan-wrap svg circle.obj { fill: rgba(47, 93, 58, 0.12); stroke: #2f5d3a; stroke-width: 2; vector-effect: non-scaling-stroke; }
   .plan-wrap svg circle.obj.doubt { stroke: #b26a1f; stroke-dasharray: 6 4; fill: rgba(178, 106, 31, 0.08); }
   .plan-wrap svg circle.obj.inner { stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
+  .plan-wrap svg circle.obj.sel { stroke: #1d4ed8; fill: rgba(29, 78, 216, 0.15); stroke-width: 3; }
+  .plan-wrap svg.dragging { touch-action: none; }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .tool { min-height: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-weight: 600; }
+  .tool.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .tools .hint { font-size: 13px; }
   .plan-wrap svg polygon.shape { stroke-width: 2; vector-effect: non-scaling-stroke; }
   .plan-wrap svg polygon.shape.pond { fill: rgba(70, 140, 200, 0.2); stroke: #2b6fa0; }
   .plan-wrap svg polygon.shape.path { fill: rgba(178, 106, 31, 0.12); stroke: #b26a1f; }
