@@ -217,6 +217,7 @@ export function detectRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
     // Толщина линии: по 24 лучам от центра находим первую линию и меряем её.
     const rays = 24;
     const thicknesses: number[] = [];
+    const radii: number[] = [];
     for (let k = 0; k < rays; k++) {
       const a = (2 * Math.PI * k) / rays;
       const dx = Math.cos(a);
@@ -240,7 +241,10 @@ export function detectRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
         s++;
       }
       const thickness = s - t;
-      if (thickness > 0 && thickness <= 12) thicknesses.push(thickness);
+      if (thickness > 0 && thickness <= 12) {
+        thicknesses.push(thickness);
+        radii.push(t);
+      }
     }
     thicknesses.sort((a, b) => a - b);
     const t = thicknesses.length >= rays / 3 ? thicknesses[Math.floor(thicknesses.length / 2)]! : 2;
@@ -249,7 +253,17 @@ export function detectRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
     const diameter = (bw + bh) / 2 + t;
     if (diameter < cfg.minDiameterPx || diameter > cfg.maxDiameterPx) continue;
 
-    const confidence = Math.max(0, Math.min(1, aspect * Math.min(1, fill / 0.75)));
+    // равномерность радиуса по лучам: у неровного/огрызочного кольца выше
+    let spread = 0;
+    if (radii.length >= 4) {
+      const mean = radii.reduce((a, b) => a + b, 0) / radii.length;
+      const vr = radii.reduce((a, b) => a + (b - mean) * (b - mean), 0) / radii.length;
+      spread = Math.sqrt(vr) / Math.max(1, mean);
+    }
+    const confidence = Math.max(
+      0,
+      Math.min(1, aspect * Math.min(1, fill / 0.75) * Math.max(0, 1 - spread / 0.35)),
+    );
     rings.push({ x: cx, y: cy, diameterPx: diameter, confidence });
   }
 

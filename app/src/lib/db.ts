@@ -30,10 +30,13 @@ export interface PlanObject {
   cxPx: number;
   cyPx: number;
   diameterPx: number;
+  /** внутренний круг («сейчас»), если найден «круг в круге» */
+  innerDiameterPx?: number;
   /** центр и диаметр в метрах от левого верхнего угла сетки */
   cxM: number;
   cyM: number;
   diameterM: number;
+  innerDiameterM?: number;
   confidence: number;
 }
 

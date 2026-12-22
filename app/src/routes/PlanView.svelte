@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { detectGrid, detectRings } from "@garden-sketch/core";
+  import { detectGrid, detectRings, groupConcentric } from "@garden-sketch/core";
   import { go, saveCurrent, store } from "../lib/state.svelte";
+  import type { PlanObject } from "../lib/db";
   import { toast } from "../lib/toast.svelte";
 
   let { id, step }: { id: string; step: number } = $props();
@@ -21,6 +22,8 @@
   let gridError = $state("");
   let ringsBusy = $state(false);
   let ringsError = $state("");
+  let history = $state<PlanObject[][]>([]);
+  let reviewIdx = $state(0);
   let measuring = $state(false);
   let measurePts = $state<{ x: number; y: number }[]>([]);
 
@@ -128,18 +131,21 @@
       ctx.drawImage(img, 0, 0);
       const idata = ctx.getImageData(0, 0, c.width, c.height);
       const found = detectRings({ width: c.width, height: c.height, data: idata.data });
+      const groups = groupConcentric(found);
       const g = project.grid;
       const mpp = project.cellMeters / g.cellPx;
-      const objects = found.map((r) => ({
+      const objects = groups.map((grp) => ({
         id: crypto.randomUUID(),
         kind: "plant" as const,
-        cxPx: r.x,
-        cyPx: r.y,
-        diameterPx: r.diameterPx,
-        cxM: (r.x - g.offsetX) * mpp,
-        cyM: (r.y - g.offsetY) * mpp,
-        diameterM: r.diameterPx * mpp,
-        confidence: r.confidence,
+        cxPx: grp.x,
+        cyPx: grp.y,
+        diameterPx: grp.outer.diameterPx,
+        innerDiameterPx: grp.inner?.diameterPx,
+        cxM: (grp.x - g.offsetX) * mpp,
+        cyM: (grp.y - g.offsetY) * mpp,
+        diameterM: grp.outer.diameterPx * mpp,
+        innerDiameterM: grp.inner ? grp.inner.diameterPx * mpp : undefined,
+        confidence: grp.outer.confidence,
       }));
       await saveCurrent({ objects });
       toast(`Найдено растений: ${objects.length}`);
@@ -192,6 +198,33 @@
   function back() {
     if (step > 1) go(`#/plan/${id}/step/${step - 1}`);
     else go("#/");
+  }
+
+  const objects = $derived<PlanObject[]>(project?.objects ?? []);
+  const pending = $derived(objects.filter((o) => o.confidence < 0.6));
+  const tooManyRings = $derived(objects.length > 45);
+  const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
+
+  function remember() {
+    history = [...history.slice(-29), JSON.parse(JSON.stringify(objects)) as PlanObject[]];
+  }
+
+  async function confirmObject(id: string) {
+    remember();
+    await saveCurrent({ objects: objects.map((o) => (o.id === id ? { ...o, confidence: 1 } : o)) });
+  }
+
+  async function deleteObject(id: string) {
+    remember();
+    await saveCurrent({ objects: objects.filter((o) => o.id !== id) });
+    reviewIdx = Math.max(0, reviewIdx - 1);
+  }
+
+  async function undoObjects() {
+    const prev = history[history.length - 1];
+    if (!prev) return;
+    history = history.slice(0, -1);
+    await saveCurrent({ objects: prev });
   }
 
   const canNext = $derived.by(() => {
@@ -350,6 +383,27 @@
         {/if}
       </div>
 
+      {#if tooManyRings}
+        <div class="card notice warn">
+          Похоже, в снимок попали слои с веточками или заливками — они дают лишние кольца.
+          Скройте эти слои в Procreate, снимите заново и замените снимок на шаге 1.
+        </div>
+      {/if}
+
+      {#if reviewObj}
+        <div class="card review">
+          <div class="row">
+            <strong>Проверьте {Math.min(reviewIdx + 1, pending.length)} из {pending.length}</strong>
+            <span class="muted">круг {reviewObj.diameterM.toFixed(1).replace(".", ",")} м</span>
+          </div>
+          <div class="review-actions">
+            <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
+            <button class="btn" onclick={() => (reviewIdx = reviewIdx + 1)}>Пропустить</button>
+            <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
+          </div>
+        </div>
+      {/if}
+
       <div class="plan-wrap">
         <img src={gridRaster.dataUrl} alt="План с распознанными растениями" />
         <svg viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`} role="presentation">
@@ -360,13 +414,18 @@
               r={o.diameterPx / 2}
               class={o.confidence < 0.6 ? "obj doubt" : "obj"}
             />
+            {#if o.innerDiameterPx}
+              <circle cx={o.cxPx} cy={o.cyPx} r={o.innerDiameterPx / 2} class="obj inner" />
+            {/if}
           {/each}
         </svg>
       </div>
 
-      <div class="card notice">
-        Оранжевым пунктиром — сомнительные. Касающиеся кольца и «круг в круге» разбираются на следующих шагах;
-        ручная правка и здания с дорожками — в следующих частях разработки.
+      <div class="card notice row">
+        <span>Оранжевым пунктиром — сомнительные; внутренний круг — возраст «сейчас».</span>
+        {#if history.length}
+          <button class="btn small" onclick={undoObjects}>Отменить</button>
+        {/if}
       </div>
     {:else if !project.grid}
       <div class="card notice">Сначала найдите сетку на шаге 2.</div>
@@ -437,4 +496,10 @@
   .measure-btn { margin-bottom: 10px; }
   .plan-wrap svg circle.obj { fill: rgba(47, 93, 58, 0.12); stroke: #2f5d3a; stroke-width: 2; vector-effect: non-scaling-stroke; }
   .plan-wrap svg circle.obj.doubt { stroke: #b26a1f; stroke-dasharray: 6 4; fill: rgba(178, 106, 31, 0.08); }
+  .plan-wrap svg circle.obj.inner { stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
+  .review { margin-bottom: 12px; display: grid; gap: 10px; }
+  .review-actions { display: flex; gap: 8px; }
+  .review-actions .btn { flex: 1; min-height: 44px; padding: 0 8px; }
+  .btn.danger { color: var(--danger); }
+  .btn.small { min-height: 36px; padding: 0 12px; font-size: 13px; }
 </style>
