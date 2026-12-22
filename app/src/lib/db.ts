@@ -23,6 +23,18 @@ export interface GridInfo {
   confidence: number;
 }
 
+/** Масштаб по двум точкам, когда сетки нет */
+export interface ScaleInfo {
+  /** метров на пиксель снимка */
+  mpp: number;
+  /** известное расстояние между точками, метры */
+  distM: number;
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+}
+
 export interface PlanObject {
   id: string;
   kind: "plant" | "pond" | "path" | "contour";
@@ -63,6 +75,8 @@ export interface Project {
   northDeg: number;
   /** найденная сетка снимка */
   grid?: GridInfo | null;
+  /** масштаб по двум точкам, если сетки нет */
+  scale?: ScaleInfo | null;
   /** распознанные объекты */
   objects?: PlanObject[] | null;
   createdAt: string;

@@ -29,8 +29,10 @@
   let busy = $state(false);
   let gridBusy = $state(false);
   let gridError = $state("");
+  let gridDone = $state(false);
   let ringsBusy = $state(false);
   let ringsError = $state("");
+  let ringsDone = $state(false);
   let history = $state<PlanObject[][]>([]);
   let reviewIdx = $state(0);
   let tool = $state<"select" | "circle" | "contour" | "path">("select");
@@ -39,6 +41,9 @@
   let dragging = $state(false);
   let measuring = $state(false);
   let measurePts = $state<{ x: number; y: number }[]>([]);
+  let scaleMode = $state(false);
+  let scalePts = $state<{ x: number; y: number }[]>([]);
+  let scaleDistM = $state(10);
 
   function readAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -71,7 +76,11 @@
         { kind, dataUrl, ...size },
       ];
       // новый снимок — старую сетку не тащим
-      await saveCurrent({ rasters, grid: null });
+      gridError = "";
+      gridDone = false;
+      ringsError = "";
+      ringsDone = false;
+      await saveCurrent({ rasters, grid: null, scale: null });
       toast(kind === "plants" ? "Снимок растений добавлен" : "Снимок зданий и дорожек добавлен");
     } catch (err) {
       toast("Не удалось прочитать файл");
@@ -136,13 +145,17 @@
       gridError = "Не удалось обработать снимок.";
     } finally {
       gridBusy = false;
+      gridDone = true;
     }
   }
 
   async function collectObjects(): Promise<PlanObject[]> {
-    if (!project || !project.grid) return [];
-    const g = project.grid;
-    const mpp = project.cellMeters / g.cellPx;
+    if (!project) return [];
+    const mppV = project.grid ? project.cellMeters / project.grid.cellPx : (project.scale?.mpp ?? 0);
+    if (!(mppV > 0)) return [];
+    const ox = project.grid ? project.grid.offsetX : 0;
+    const oy = project.grid ? project.grid.offsetY : 0;
+    const mpp = mppV;
     const objects: PlanObject[] = [];
     const raster = project.rasters.find((r) => r.kind === "plants") ?? project.rasters[0];
     if (raster) {
@@ -157,8 +170,8 @@
           cyPx: grp.y,
           diameterPx: grp.outer.diameterPx,
           innerDiameterPx: grp.inner?.diameterPx,
-          cxM: (grp.x - g.offsetX) * mpp,
-          cyM: (grp.y - g.offsetY) * mpp,
+          cxM: (grp.x - ox) * mpp,
+          cyM: (grp.y - oy) * mpp,
           diameterM: grp.outer.diameterPx * mpp,
           innerDiameterM: grp.inner ? grp.inner.diameterPx * mpp : undefined,
           confidence: grp.outer.confidence,
@@ -180,8 +193,8 @@
           cxPx: o.x,
           cyPx: o.y,
           diameterPx: o.diameterPx,
-          cxM: (o.x - g.offsetX) * mpp,
-          cyM: (o.y - g.offsetY) * mpp,
+          cxM: (o.x - ox) * mpp,
+          cyM: (o.y - oy) * mpp,
           diameterM: o.diameterPx * mpp,
           confidence: o.confidence,
         });
@@ -197,11 +210,11 @@
         cxPx: s.centroid.x,
         cyPx: s.centroid.y,
         diameterPx: 0,
-        cxM: (s.centroid.x - g.offsetX) * mpp,
-        cyM: (s.centroid.y - g.offsetY) * mpp,
+        cxM: (s.centroid.x - ox) * mpp,
+        cyM: (s.centroid.y - oy) * mpp,
         diameterM: 0,
         polygonPx: s.polygon,
-        polygonM: s.polygon.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+        polygonM: s.polygon.map((pt) => ({ x: (pt.x - ox) * mpp, y: (pt.y - oy) * mpp })),
         widthPx: s.widthPx,
         widthM: s.widthPx * mpp,
         areaM2: s.areaPx * mpp * mpp,
@@ -222,7 +235,7 @@
 
   async function ensureRings() {
     if (!project || project.objects || ringsBusy) return;
-    if (!project.grid) return;
+    if (!(mpp > 0)) return;
     ringsBusy = true;
     ringsError = "";
     try {
@@ -234,6 +247,7 @@
       ringsError = "Не удалось распознать снимок.";
     } finally {
       ringsBusy = false;
+      ringsDone = true;
     }
   }
 
@@ -249,7 +263,7 @@
   }
 
   async function rescan() {
-    if (!project || !project.grid || ringsBusy) return;
+    if (!project || mpp <= 0 || ringsBusy) return;
     ringsBusy = true;
     ringsError = "";
     try {
@@ -270,24 +284,51 @@
   }
 
   $effect(() => {
-    if (step === 2 && project && !project.grid && !gridBusy) void ensureGrid();
-    if (step === 3 && project && !project.objects && !ringsBusy) void ensureRings();
+    if (step === 2 && project && !project.grid && !gridBusy && !gridDone) void ensureGrid();
+    if (step === 3 && project && !project.objects && !ringsBusy && !ringsDone) void ensureRings();
   });
 
   function measureClick(e: MouseEvent) {
-    if (!measuring || !grid || !gridRaster) return;
+    if (!gridRaster) return;
     const el = e.currentTarget as SVGSVGElement;
     const rect = el.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * gridRaster.width;
     const y = ((e.clientY - rect.top) / rect.height) * gridRaster.height;
-    if (measurePts.length >= 2) measurePts = [{ x, y }];
-    else measurePts = [...measurePts, { x, y }];
+    if (scaleMode) {
+      scalePts = scalePts.length >= 2 ? [{ x, y }] : [...scalePts, { x, y }];
+      if (scalePts.length === 2) void applyScale();
+      return;
+    }
+    if (!measuring || !grid) return;
+    measurePts = measurePts.length >= 2 ? [{ x, y }] : [...measurePts, { x, y }];
+  }
+
+  async function applyScale() {
+    if (!project || scalePts.length < 2) return;
+    const a = scalePts[0]!;
+    const b = scalePts[1]!;
+    const px = Math.hypot(b.x - a.x, b.y - a.y);
+    const dm = Number(scaleDistM);
+    if (!(px > 5) || !(dm > 0)) {
+      toast("Точки слишком близко или расстояние не задано");
+      scalePts = [];
+      return;
+    }
+    await saveCurrent({
+      scale: { mpp: dm / px, distM: dm, ax: a.x, ay: a.y, bx: b.x, by: b.y },
+      grid: null,
+    });
+    scaleMode = false;
+    scalePts = [];
+    toast(`Масштаб: 1 м = ${(px / dm).toFixed(1)} px`);
   }
 
   const measuredMeters = $derived.by(() => {
-    if (!grid || !project || measurePts.length < 2) return null;
+    if (!project || measurePts.length < 2) return null;
+    const scale = project.grid ? project.cellMeters / project.grid.cellPx : (project.scale?.mpp ?? 0);
+    if (!(scale > 0)) return null;
     const [a, b] = measurePts as [{ x: number; y: number }, { x: number; y: number }];
-    return (Math.hypot(b.x - a.x, b.y - a.y) * project.cellMeters) / grid.cellPx;
+    return Math.hypot(b.x - a.x, b.y - a.y) * scale;
   });
 
   async function cellBy(delta: number) {
@@ -313,7 +354,10 @@
   }
 
   const objects = $derived<PlanObject[]>(project?.objects ?? []);
-  const mpp = $derived(project && project.grid ? project.cellMeters / project.grid.cellPx : 0);
+  const mpp = $derived(
+    project ? (project.grid ? project.cellMeters / project.grid.cellPx : (project.scale?.mpp ?? 0)) : 0,
+  );
+  const origin = $derived(project?.grid ? { x: project.grid.offsetX, y: project.grid.offsetY } : { x: 0, y: 0 });
   const selected = $derived(objects.find((o) => o.id === selectedId) ?? null);
   const nPlants = $derived(objects.filter((o) => o.kind === "plant").length);
   const nPonds = $derived(objects.filter((o) => o.kind === "pond").length);
@@ -411,15 +455,15 @@
     }
     if (tool === "circle" && mpp > 0) {
       remember();
-      const g = project.grid!;
+      const g = origin;
       const o: PlanObject = {
         id: crypto.randomUUID(),
         kind: "plant",
         cxPx: pt.x,
         cyPx: pt.y,
         diameterPx: 1.2 / mpp,
-        cxM: (pt.x - g.offsetX) * mpp,
-        cyM: (pt.y - g.offsetY) * mpp,
+        cxM: (pt.x - g.x) * mpp,
+        cyM: (pt.y - g.y) * mpp,
         diameterM: 1.2,
         manual: true,
         confidence: 1,
@@ -431,10 +475,10 @@
   }
 
   function onPlanPointerMove(e: PointerEvent) {
-    if (!dragging || !selectedId || !project || !project.grid) return;
+    if (!dragging || !selectedId || !project) return;
     const pt = toImg(e);
     if (!pt) return;
-    const g = project.grid;
+    const g = origin;
     const j = project.objects ?? [];
     const idx = j.findIndex((o) => o.id === selectedId);
     if (idx < 0) return;
@@ -445,8 +489,8 @@
             ...cur,
             cxPx: pt.x,
             cyPx: pt.y,
-            cxM: (pt.x - g.offsetX) * mpp,
-            cyM: (pt.y - g.offsetY) * mpp,
+            cxM: (pt.x - g.x) * mpp,
+            cyM: (pt.y - g.y) * mpp,
             manual: true,
           }
         : o,
@@ -477,9 +521,9 @@
   }
 
   async function resizeWidth(factor: number) {
-    if (!selected || !project || !project.grid || !selected.linePx) return;
+    if (!selected || !project || !selected.linePx) return;
     remember();
-    const g = project.grid;
+    const g = origin;
     const wM = Math.max(0.2, (selected.widthM ?? 0.8) * factor);
     const wPx = wM / mpp;
     const poly = ribbon(selected.linePx, wPx);
@@ -498,7 +542,7 @@
               widthPx: wPx,
               widthM: wM,
               polygonPx: poly,
-              polygonM: poly.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+              polygonM: poly.map((pt) => ({ x: (pt.x - g.x) * mpp, y: (pt.y - g.y) * mpp })),
               areaM2: len * mpp * wM,
               manual: true,
             }
@@ -508,8 +552,8 @@
   }
 
   async function finishDraft() {
-    if (!project || !project.grid || draft.length < 2 || mpp <= 0) return;
-    const g = project.grid;
+    if (!project || draft.length < 2 || mpp <= 0) return;
+    const g = origin;
     if (tool === "contour") {
       if (draft.length < 3) {
         toast("Контуру нужно хотя бы 3 точки");
@@ -531,11 +575,11 @@
         cxPx: cx,
         cyPx: cy,
         diameterPx: 0,
-        cxM: (cx - g.offsetX) * mpp,
-        cyM: (cy - g.offsetY) * mpp,
+        cxM: (cx - g.x) * mpp,
+        cyM: (cy - g.y) * mpp,
         diameterM: 0,
         polygonPx: poly,
-        polygonM: poly.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+        polygonM: poly.map((pt) => ({ x: (pt.x - g.x) * mpp, y: (pt.y - g.y) * mpp })),
         areaM2: polyArea(poly) * mpp * mpp,
         manual: true,
         confidence: 1,
@@ -570,13 +614,13 @@
       cxPx: cx,
       cyPx: cy,
       diameterPx: 0,
-      cxM: (cx - g.offsetX) * mpp,
-      cyM: (cy - g.offsetY) * mpp,
+      cxM: (cx - g.x) * mpp,
+      cyM: (cy - g.y) * mpp,
       diameterM: 0,
       polygonPx: poly,
-      polygonM: poly.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+      polygonM: poly.map((pt) => ({ x: (pt.x - g.x) * mpp, y: (pt.y - g.y) * mpp })),
       linePx: line,
-      lineM: line.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+      lineM: line.map((pt) => ({ x: (pt.x - g.x) * mpp, y: (pt.y - g.y) * mpp })),
       widthPx,
       widthM,
       areaM2: len * mpp * widthM,
@@ -628,7 +672,7 @@
   const canNext = $derived.by(() => {
     if (!project) return false;
     if (step === 1) return Boolean(plants);
-    if (step === 2) return Boolean(project.grid);
+    if (step === 2) return Boolean(project.grid || project.scale);
     if (step === 3) return Boolean(project.objects && project.objects.length > 0);
     return true;
   });
@@ -692,46 +736,66 @@
   {:else if step === 2}
     <p class="lead">{project.name}</p>
 
-    {#if gridBusy}
+    {#if gridBusy && !grid && !project.scale}
       <div class="card notice">Ищу сетку на снимке…</div>
-    {:else if gridError}
-      <div class="card notice warn">{gridError}</div>
-    {:else if grid && gridRaster}
-      <div class="card status">Сетка найдена: шаг {grid.cellPx.toFixed(0)} px · {project.cellMeters} м в клетке</div>
+    {:else if gridRaster}
+      {#if grid}
+        <div class="card status">Сетка найдена: шаг {grid.cellPx.toFixed(0)} px · {project.cellMeters} м в клетке</div>
+      {:else if project.scale}
+        <div class="card status">
+          Масштаб по двум точкам: {String(project.scale.distM).replace(".", ",")} м =
+          {Math.hypot(project.scale.bx - project.scale.ax, project.scale.by - project.scale.ay).toFixed(0)} px
+          · 1 м = {(1 / project.scale.mpp).toFixed(1)} px
+        </div>
+      {:else}
+        <div class="card notice warn">
+          {gridError || "Сетка не найдена."} Можно задать масштаб по двум точкам — ниже.
+        </div>
+      {/if}
 
       <div class="plan-wrap">
-        <img src={gridRaster.dataUrl} alt="План с найденной сеткой" />
+        <img src={gridRaster.dataUrl} alt="План" />
         <svg
           viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
           role="presentation"
           onclick={measureClick}
-          class={measuring ? "measuring" : ""}
+          class={measuring || scaleMode ? "measuring" : ""}
         >
-          {#each grid.linesX as x}
-            <line x1={x} y1="0" x2={x} y2={gridRaster.height} />
+          {#if grid}
+            {#each grid.linesX as x}
+              <line x1={x} y1="0" x2={x} y2={gridRaster.height} />
+            {/each}
+            {#each grid.linesY as y}
+              <line x1="0" y1={y} x2={gridRaster.width} y2={y} />
+            {/each}
+          {/if}
+          {#each measurePts as p}
+            <circle cx={p.x} cy={p.y} r={10} class="pt" />
           {/each}
-          {#each grid.linesY as y}
-            <line x1="0" y1={y} x2={gridRaster.width} y2={y} />
-          {/each}
-          {#if measurePts.length > 0}
-            {#each measurePts as p}
+          {#if measurePts.length === 2}
+            <line class="measure" x1={measurePts[0].x} y1={measurePts[0].y} x2={measurePts[1].x} y2={measurePts[1].y} />
+          {/if}
+          {#if scaleMode}
+            {#each scalePts as p}
               <circle cx={p.x} cy={p.y} r={10} class="pt" />
             {/each}
-            {#if measurePts.length === 2}
-              <line class="measure" x1={measurePts[0].x} y1={measurePts[0].y} x2={measurePts[1].x} y2={measurePts[1].y} />
+            {#if scalePts.length === 2}
+              <line class="measure" x1={scalePts[0].x} y1={scalePts[0].y} x2={scalePts[1].x} y2={scalePts[1].y} />
             {/if}
           {/if}
         </svg>
       </div>
 
-      <div class="card row">
-        <span>Одна клетка</span>
-        <div class="stepper">
-          <button aria-label="Меньше" onclick={() => cellBy(-0.5)}>−</button>
-          <strong>{project.cellMeters} м</strong>
-          <button aria-label="Больше" onclick={() => cellBy(0.5)}>+</button>
+      {#if grid}
+        <div class="card row">
+          <span>Одна клетка</span>
+          <div class="stepper">
+            <button aria-label="Меньше" onclick={() => cellBy(-0.5)}>−</button>
+            <strong>{project.cellMeters} м</strong>
+            <button aria-label="Больше" onclick={() => cellBy(0.5)}>+</button>
+          </div>
         </div>
-      </div>
+      {/if}
 
       <div class="card row">
         <span>Север на плане</span>
@@ -749,17 +813,54 @@
         </div>
       </div>
 
-      <button class="btn block measure-btn" onclick={() => { measuring = !measuring; measurePts = []; }}>
-        {measuring ? "Закончить проверку" : "Проверить по известному расстоянию"}
-      </button>
-      {#if measuring}
-        <div class="card notice">
-          {#if measurePts.length === 0}
-            Коснитесь двух точек, между которыми знаете расстояние.
-          {:else if measuredMeters === null}
-            Отметьте вторую точку.
-          {:else}
-            <strong>{measuredMeters.toFixed(2).replace(".", ",")} м</strong> между точками
+      {#if grid}
+        <button
+          class="btn block measure-btn"
+          onclick={() => {
+            measuring = !measuring;
+            measurePts = [];
+          }}
+        >
+          {measuring ? "Закончить проверку" : "Проверить по известному расстоянию"}
+        </button>
+        {#if measuring}
+          <div class="card notice">
+            {#if measurePts.length === 0}
+              Коснитесь двух точек, между которыми знаете расстояние.
+            {:else if measuredMeters === null}
+              Отметьте вторую точку.
+            {:else}
+              <strong>{measuredMeters.toFixed(2).replace(".", ",")} м</strong> между точками
+            {/if}
+          </div>
+        {/if}
+      {:else}
+        <div class="card scale-card">
+          <label class="row">
+            <span>Известное расстояние, м</span>
+            <input
+              class="num"
+              type="number"
+              min="0.5"
+              max="300"
+              step="0.5"
+              bind:value={scaleDistM}
+              aria-label="Известное расстояние в метрах"
+            />
+          </label>
+          <button
+            class="btn block"
+            onclick={() => {
+              scaleMode = !scaleMode;
+              scalePts = [];
+            }}
+          >
+            {scaleMode ? "Отменить отметку" : project.scale ? "Отметить заново две точки" : "Отметить две точки"}
+          </button>
+          {#if scaleMode}
+            <p class="muted">
+              {scalePts.length === 0 ? "Коснитесь первой точки на плане." : "Коснитесь второй точки."}
+            </p>
           {/if}
         </div>
       {/if}
@@ -918,8 +1019,8 @@
           {/if}
         </div>
       </div>
-    {:else if !project.grid}
-      <div class="card notice">Сначала найдите сетку на шаге 2.</div>
+    {:else if !(mpp > 0)}
+      <div class="card notice">Сначала найдите сетку или задайте масштаб на шаге 2.</div>
     {:else}
       <div class="card notice">Нет снимка растений.</div>
     {/if}
@@ -985,6 +1086,11 @@
   .arrow { font-size: 22px; display: inline-block; color: var(--accent); }
   .north input { width: 130px; }
   .measure-btn { margin-bottom: 10px; }
+  .scale-card { display: grid; gap: 10px; }
+  .num {
+    width: 96px; min-height: 44px; padding: 0 10px; border-radius: 12px;
+    border: 1px solid var(--line); background: #fff; font: inherit; text-align: right; color: var(--ink);
+  }
   .plan-wrap svg circle.obj { fill: rgba(47, 93, 58, 0.12); stroke: #2f5d3a; stroke-width: 2; vector-effect: non-scaling-stroke; }
   .plan-wrap svg circle.obj.doubt { stroke: #b26a1f; stroke-dasharray: 6 4; fill: rgba(178, 106, 31, 0.08); }
   .plan-wrap svg circle.obj.inner { stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
