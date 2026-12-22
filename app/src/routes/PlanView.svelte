@@ -12,7 +12,9 @@
   import type { ShapeRegion } from "@garden-sketch/core";
   import { tick } from "svelte";
   import { go, saveCurrent, store } from "../lib/state.svelte";
-  import type { PlanObject } from "../lib/db";
+  import type { ObjectType, PlanObject } from "../lib/db";
+  import { allNames, putName } from "../lib/db";
+  import { OBJECT_TYPES, defaultTypeFor, ratioHeightNow, sizePx, typeInfo } from "../lib/types";
   import { toast } from "../lib/toast.svelte";
 
   let { id, step }: { id: string; step: number } = $props();
@@ -37,6 +39,11 @@
   let ringsDone = $state(false);
   let history = $state<PlanObject[][]>([]);
   let reviewIdx = $state(0);
+  let sel4 = $state<string[]>([]);
+  let typesDone = $state(false);
+  let namesLoaded = false;
+  let nameList = $state<{ name: string; type: ObjectType; heightM: number; updatedAt: string }[]>([]);
+  let nameDraft = $state("");
   let reviewing = $state(false);
   let anim = 0;
   let tool = $state<"select" | "circle" | "contour" | "path">("select");
@@ -437,6 +444,211 @@
   const labelPx = $derived(Math.min(60, Math.max(9, 58 / zoom)));
   const handleR = $derived(Math.min(30, Math.max(5, 30 / zoom)));
 
+  // ---------- шаг 4: типы и высоты ----------
+  const sel4Objs = $derived(objects.filter((o) => sel4.includes(o.id)));
+  const sel4First = $derived(sel4Objs[0] ?? null);
+  const sel4Types = $derived.by(() => {
+    const first = sel4First;
+    if (!first) return OBJECT_TYPES;
+    return OBJECT_TYPES.filter((x) => x.kinds.includes(first.kind));
+  });
+  const unconfirmed = $derived(objects.filter((o) => !o.heightConfirmed).length);
+  const typeCounts = $derived.by(() => {
+    const m: Record<string, number> = {};
+    for (const o of objects) {
+      const k = typeOf(o);
+      m[k] = (m[k] ?? 0) + 1;
+    }
+    return m;
+  });
+
+  function typeOf(o: PlanObject): ObjectType {
+    return o.type ?? defaultTypeFor(o);
+  }
+
+  function fmtM(n: number): string {
+    return (Math.round(n * 10) / 10).toFixed(1).replace(".", ",");
+  }
+
+  function heightText(o: PlanObject): string {
+    const h = o.heightM ?? typeInfo(typeOf(o)).height;
+    const q = o.heightConfirmed ? "" : " ?";
+    if (o.kind === "plant" && o.innerDiameterPx) {
+      const n = o.heightNowM ?? ratioHeightNow(o) ?? h;
+      return `${fmtM(h)}${q} / ${fmtM(n)} м`;
+    }
+    return `${fmtM(h)}${q} м`;
+  }
+
+  function s4size(o: PlanObject): string {
+    if (o.kind === "plant") return `крона ${fmt(o.diameterM)} м`;
+    if (o.kind === "path") return `ширина ${fmt(o.widthM ?? 0)} м`;
+    if (o.polygonPx) {
+      const b = boxPx(o);
+      return `${fmt(b.w * mpp)} × ${fmt(b.h * mpp)} м`;
+    }
+    return "";
+  }
+
+  function s4sizeText(): string {
+    if (!sel4Objs.length) return "";
+    if (sel4Objs.length === 1) return `№ ${objects.indexOf(sel4Objs[0]!) + 1} · ${s4size(sel4Objs[0]!)}`;
+    const sizes = sel4Objs.map((o) => sizePx(o) * mpp);
+    const lo = Math.min(...sizes);
+    const hi = Math.max(...sizes);
+    return lo === hi ? `размер ${fmt(lo)} м` : `размер ${fmt(lo)}–${fmt(hi)} м`;
+  }
+
+  async function patchSel(fn: (o: PlanObject) => PlanObject) {
+    if (!sel4.length) return;
+    remember();
+    const ids = new Set(sel4);
+    await saveCurrent({ objects: objects.map((o) => (ids.has(o.id) ? fn(o) : o)) });
+  }
+
+  async function ensureTypes() {
+    if (!project?.objects) return;
+    let changed = false;
+    const next = objects.map((o) => {
+      if (o.type) return o;
+      changed = true;
+      const type = defaultTypeFor(o);
+      const h = typeInfo(type).height;
+      const withH: PlanObject = { ...o, type, heightM: h, heightConfirmed: false };
+      if (o.kind === "plant" && o.innerDiameterPx) {
+        withH.heightNowM = ratioHeightNow(withH) ?? h;
+        withH.heightNowConfirmed = false;
+      }
+      return withH;
+    });
+    if (changed) await saveCurrent({ objects: next });
+  }
+
+  async function loadNames() {
+    if (namesLoaded) return;
+    namesLoaded = true;
+    nameList = await allNames();
+  }
+
+  $effect(() => {
+    if (step === 4 && project?.objects && project.objects.length) {
+      if (!typesDone) {
+        typesDone = true;
+        void ensureTypes();
+      }
+      void loadNames();
+    } else {
+      typesDone = false;
+    }
+    if (step !== 4 && sel4.length) sel4 = [];
+  });
+
+  $effect(() => {
+    if (step === 4) nameDraft = sel4First?.name ?? "";
+  });
+
+  async function focusSel4(o: PlanObject) {
+    sel4 = [o.id];
+    if (window.innerWidth >= 900) return;
+    await tick();
+    const sheet = document.querySelector(".s4-panel") as HTMLElement | null;
+    const bottom = sheet ? sheet.getBoundingClientRect().top - 8 : undefined;
+    focusOn(o, bottom);
+  }
+
+  async function setType(type: ObjectType) {
+    const info = typeInfo(type);
+    await patchSel((o) => {
+      if (typeOf(o) === type) return o;
+      const next: PlanObject = { ...o, type };
+      if (!o.heightConfirmed) {
+        next.heightM = info.height;
+        if (o.kind === "plant" && o.innerDiameterPx) next.heightNowM = ratioHeightNow(next) ?? info.height;
+      }
+      return next;
+    });
+  }
+
+  async function bumpHeight(target: "adult" | "now", delta: number) {
+    await patchSel((o) => {
+      if (target === "adult") {
+        const cur = o.heightM ?? typeInfo(typeOf(o)).height;
+        const h = Math.min(30, Math.max(0, Math.round((cur + delta) * 10) / 10));
+        const next: PlanObject = { ...o, heightM: h, heightConfirmed: true };
+        if (o.kind === "plant" && o.innerDiameterPx && !o.heightNowConfirmed) {
+          next.heightNowM = ratioHeightNow(next) ?? h;
+        }
+        return next;
+      }
+      const cur = o.heightNowM ?? ratioHeightNow(o) ?? (o.heightM ?? typeInfo(typeOf(o)).height);
+      const h = Math.min(30, Math.max(0, Math.round((cur + delta) * 10) / 10));
+      return { ...o, heightNowM: h, heightNowConfirmed: true };
+    });
+  }
+
+  async function setHeightValue(target: "adult" | "now", raw: string) {
+    const v = Number(raw.replace(",", ".").replace(/[^\d.]/g, ""));
+    if (!Number.isFinite(v)) return;
+    const h = Math.min(30, Math.max(0, Math.round(v * 10) / 10));
+    await patchSel((o) => {
+      if (target === "adult") {
+        const next: PlanObject = { ...o, heightM: h, heightConfirmed: true };
+        if (o.kind === "plant" && o.innerDiameterPx && !o.heightNowConfirmed) {
+          next.heightNowM = ratioHeightNow(next) ?? h;
+        }
+        return next;
+      }
+      return { ...o, heightNowM: h, heightNowConfirmed: true };
+    });
+  }
+
+  async function confirmHeights() {
+    await patchSel((o) => {
+      const next: PlanObject = { ...o, heightConfirmed: true };
+      if (o.kind === "plant" && o.innerDiameterPx) {
+        next.heightNowM = o.heightNowM ?? ratioHeightNow(o) ?? undefined;
+        next.heightNowConfirmed = true;
+      }
+      return next;
+    });
+  }
+
+  async function commitName() {
+    const name = nameDraft.trim();
+    const rec = nameList.find((n) => n.name.toLowerCase() === name.toLowerCase());
+    await patchSel((o) => {
+      if (rec) {
+        return { ...o, name: rec.name, type: rec.type, heightM: rec.heightM, heightConfirmed: true };
+      }
+      return { ...o, name: name || undefined };
+    });
+    if (name && sel4First) {
+      const after = (project?.objects ?? []).find((o) => o.id === sel4First?.id);
+      if (after) {
+        const t = typeOf(after);
+        await putName({
+          name,
+          type: t,
+          heightM: after.heightM ?? typeInfo(t).height,
+          updatedAt: new Date().toISOString(),
+        });
+        nameList = await allNames();
+      }
+    }
+  }
+
+  async function selectSimilar() {
+    const base = sel4Objs[0];
+    if (!base) return;
+    const t = typeOf(base);
+    const s0 = sizePx(base);
+    const ids = objects
+      .filter((o) => typeOf(o) === t && Math.abs(sizePx(o) - s0) / Math.max(s0, 1) <= 0.25)
+      .map((o) => o.id);
+    sel4 = ids;
+    toast(`Похожих на № ${objects.indexOf(base) + 1}: ${ids.length}`);
+  }
+
   function toImg(e: PointerEvent): { x: number; y: number } | null {
     if (!gridRaster) return null;
     const el = e.currentTarget as SVGSVGElement;
@@ -573,7 +785,7 @@
   }
 
   async function onPlanPointerDown(e: PointerEvent) {
-    if (step !== 3 || !project) return;
+    if ((step !== 3 && step !== 4) || !project) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointers.size === 2) {
       cancelAnimationFrame(anim);
@@ -598,6 +810,13 @@
     if (activePointers.size > 2) return;
     const pt = toImg(e);
     if (!pt) return;
+    if (step === 4) {
+      cancelAnimationFrame(anim);
+      const hit = hitObject(pt.x, pt.y) ?? hitShape(pt.x, pt.y);
+      sel4 = hit ? [hit.id] : [];
+      if (hit) void focusSel4(hit);
+      return;
+    }
     if (tool === "contour" || tool === "path") {
       draft = [...draft, pt];
       selectedId = null;
@@ -1073,7 +1292,7 @@
     anim = requestAnimationFrame(step);
   }
 
-  function focusOn(o: PlanObject) {
+  function focusOn(o: PlanObject, bottomLimit?: number) {
     const wrap = document.querySelector(".plan-wrap") as HTMLElement | null;
     if (!wrap || !gridRaster) return;
     const rect = wrap.getBoundingClientRect();
@@ -1086,13 +1305,13 @@
     const by = (b.y + b.h / 2) * sc;
     // масштаб: объект занимает не больше ~45 % меньшей стороны видимой части
     const visW = Math.min(w, window.innerWidth - 24);
-    const visH = Math.min(h, window.innerHeight - 140);
+    const visH = Math.min(h, (bottomLimit ?? window.innerHeight - 84) - rect.top);
     const target = Math.min(10, Math.max(1, (Math.min(visW, visH) * 0.45) / Math.max(4, b.w * sc)));
     // куда в координатах .plan-wrap должен попасть объект: центр видимой части плана
     const vL = Math.max(rect.left, 0);
     const vR = Math.min(rect.right, window.innerWidth);
     const vT = Math.max(rect.top, 64);
-    const vB = Math.min(rect.bottom, window.innerHeight - 84);
+    const vB = Math.min(rect.bottom, bottomLimit ?? window.innerHeight - 84);
     let cx = (vL + vR) / 2 - rect.left;
     let cy = (vT + vB) / 2 - rect.top;
     if (vB <= vT) {
@@ -1176,11 +1395,12 @@
     if (step === 1) return Boolean(plants);
     if (step === 2) return Boolean(project.grid || project.scale);
     if (step === 3) return Boolean(project.objects && project.objects.length > 0);
+    if (step === 4) return Boolean(project.objects && project.objects.length > 0);
     return true;
   });
 </script>
 
-<div class="screen">
+<div class={step === 4 ? "screen wide" : "screen"}>
   <header class="head">
     <button class="icon-btn" aria-label="Назад" onclick={back}>‹</button>
     <div class="titles">
@@ -1606,6 +1826,206 @@
     {:else}
       <div class="card notice">Нет снимка растений.</div>
     {/if}
+  {:else if step === 4}
+    {#if project.objects && gridRaster && project.objects.length}
+      <div class="stat-line">
+        {project.name} ·
+        {unconfirmed ? `высот не подтверждено: ${unconfirmed}` : "все высоты подтверждены ✓"}
+      </div>
+
+      <div class="s4-grid">
+        <div class="s4-plan">
+          <div class="plan-wrap square" bind:clientWidth={wrapW}>
+            <div class="canvas" style={canvasStyle()}>
+              <img src={gridRaster.dataUrl} alt="План по типам" />
+              <svg
+                viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
+                role="presentation"
+                class={gesture ? "dragging" : ""}
+                onpointerdown={onPlanPointerDown}
+                onpointermove={onPlanPointerMove}
+                onpointerup={onPlanPointerUp}
+                onpointercancel={onPlanPointerUp}
+              >
+                {#each project.objects as o (o.id)}
+                  {#if o.kind === "plant"}
+                    <circle
+                      cx={o.cxPx}
+                      cy={o.cyPx}
+                      r={o.diameterPx / 2}
+                      class="t4 {sel4.includes(o.id) ? "sel" : ""}"
+                      style={`--c:${typeInfo(typeOf(o)).color}`}
+                    />
+                    {#if o.innerDiameterPx}
+                      <circle
+                        cx={o.cxPx}
+                        cy={o.cyPx}
+                        r={o.innerDiameterPx / 2}
+                        class="t4 inner"
+                        style={`--c:${typeInfo(typeOf(o)).color}`}
+                      />
+                    {/if}
+                  {:else if o.polygonPx}
+                    <polygon
+                      points={o.polygonPx.map((q) => `${q.x},${q.y}`).join(" ")}
+                      class="t4 {sel4.includes(o.id) ? "sel" : ""}"
+                      style={`--c:${typeInfo(typeOf(o)).color}`}
+                    />
+                  {/if}
+                {/each}
+                {#each objects as o, i (o.id)}
+                  <text
+                    x={o.cxPx}
+                    y={o.cyPx}
+                    dominant-baseline="central"
+                    text-anchor="middle"
+                    class="num-label"
+                    style={`font-size:${labelPx.toFixed(1)}px;stroke-width:${(labelPx * 0.24).toFixed(1)}px`}
+                    >{i + 1}</text
+                  >
+                {/each}
+              </svg>
+            </div>
+            <div class="plan-zoom" aria-label="Масштаб плана">
+              <button class="zbtn" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
+              <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
+              <button class="zbtn wide" onclick={resetView}>Весь план</button>
+            </div>
+            <span class="zlabel">{Math.round(zoom * 100)}%</span>
+          </div>
+        </div>
+
+        <div class="s4-side">
+          {#if sel4First}
+            <div class="card review s4-panel">
+              <div class="row">
+                <strong
+                  >{sel4Objs.length === 1 ? `№ ${objects.indexOf(sel4First) + 1}` : `Выбрано ${sel4Objs.length}`}
+                  · {typeInfo(typeOf(sel4First)).label}</strong
+                >
+                <span class="muted">{s4sizeText()}</span>
+              </div>
+              {#if sel4Objs.length === 1}
+                <label class="name-row">
+                  <span class="muted">Название</span>
+                  <input
+                    type="text"
+                    list="name-suggest"
+                    placeholder="например, Смородина"
+                    bind:value={nameDraft}
+                    onchange={commitName}
+                  />
+                </label>
+              {/if}
+              <div class="type-chips" role="group" aria-label="Тип">
+                {#each sel4Types as tt (tt.id)}
+                  <button
+                    class={typeOf(sel4First) === tt.id ? "tool active" : "tool"}
+                    onclick={() => setType(tt.id)}>{tt.label}</button
+                  >
+                {/each}
+              </div>
+              <div class="h-row">
+                <span class="muted"
+                  >{sel4First.kind === "plant" && sel4First.innerDiameterPx
+                    ? "Высота взрослого"
+                    : "Высота"}</span
+                >
+                <div class="stepper">
+                  <button class="zbtn" aria-label="Ниже" onclick={() => bumpHeight("adult", -0.1)}>−</button>
+                  <span class="h-val"
+                    >{fmtM(sel4First.heightM ?? typeInfo(typeOf(sel4First)).height)} м{#if !sel4First.heightConfirmed}
+                      ?{/if}</span
+                  >
+                  <button class="zbtn" aria-label="Выше" onclick={() => bumpHeight("adult", 0.1)}>+</button>
+                  <input
+                    class="h-input"
+                    type="text"
+                    inputmode="decimal"
+                    aria-label="Высота числом"
+                    value={fmtM(sel4First.heightM ?? typeInfo(typeOf(sel4First)).height)}
+                    onchange={(e) => setHeightValue("adult", e.currentTarget.value)}
+                  />
+                </div>
+              </div>
+              {#if sel4First.kind === "plant" && sel4First.innerDiameterPx}
+                <div class="h-row">
+                  <span class="muted">Высота сейчас</span>
+                  <div class="stepper">
+                    <button class="zbtn" aria-label="Ниже" onclick={() => bumpHeight("now", -0.1)}>−</button>
+                    <span class="h-val"
+                      >{fmtM(sel4First.heightNowM ?? ratioHeightNow(sel4First) ?? sel4First.heightM ?? 0)} м{#if !sel4First.heightNowConfirmed}
+                        ?{/if}</span
+                    >
+                    <button class="zbtn" aria-label="Выше" onclick={() => bumpHeight("now", 0.1)}>+</button>
+                    <input
+                      class="h-input"
+                      type="text"
+                      inputmode="decimal"
+                      aria-label="Высота сейчас числом"
+                      value={fmtM(sel4First.heightNowM ?? ratioHeightNow(sel4First) ?? sel4First.heightM ?? 0)}
+                      onchange={(e) => setHeightValue("now", e.currentTarget.value)}
+                    />
+                  </div>
+                </div>
+              {/if}
+              <div class="review-actions">
+                {#if !sel4First.heightConfirmed}
+                  <button class="btn" onclick={confirmHeights}>Высота верна</button>
+                {/if}
+                <button class="btn" onclick={selectSimilar}>Похожие</button>
+                <button
+                  class="btn"
+                  onclick={async () => {
+                    await commitName();
+                    sel4 = [];
+                  }}>Готово</button
+                >
+              </div>
+            </div>
+          {/if}
+
+          <div class="card s4-table">
+            <div class="row">
+              <strong>Объекты: {objects.length}</strong>
+              <span class="muted">нажмите, чтобы выбрать</span>
+            </div>
+            <ol class="obj-list">
+              {#each objects as o, i (o.id)}
+                <li>
+                  <button
+                    class={sel4.includes(o.id) ? "obj-link cur" : "obj-link"}
+                    onclick={() => focusSel4(o)}
+                  >
+                    <span class="obj-num">{i + 1}</span>
+                    <span>{o.name ?? typeInfo(typeOf(o)).label}</span>
+                    <span class="muted">{heightText(o)}</span>
+                  </button>
+                </li>
+              {/each}
+            </ol>
+          </div>
+        </div>
+      </div>
+
+      <div class="legend">
+        {#each OBJECT_TYPES as tt (tt.id)}
+          {#if typeCounts[tt.id]}
+            <span class="lg-item"
+              ><i style={`background:${tt.color}`}></i>{tt.label} · {typeCounts[tt.id]}</span
+            >
+          {/if}
+        {/each}
+      </div>
+
+      <datalist id="name-suggest">
+        {#each nameList as n (n.name)}
+          <option value={n.name}>{n.name} — {typeInfo(n.type).label}, {fmtM(n.heightM)} м</option>
+        {/each}
+      </datalist>
+    {:else}
+      <div class="card notice">Сначала распознайте объекты на шаге 3.</div>
+    {/if}
   {:else}
     <div class="card soon">
       <h2>Шаг {step} — впереди</h2>
@@ -1734,6 +2154,46 @@
   .progress .seg.on { background: var(--accent); }
   .progress span { height: 10px; }
   .review { margin-bottom: 12px; display: grid; gap: 10px; }
+  .screen.wide { max-width: 1080px; }
+  .s4-grid { display: block; }
+  .s4-side { display: contents; }
+  .s4-table { display: none; }
+  .s4-panel {
+    position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 40; margin: 0; gap: 8px;
+    max-height: 78vh; overflow-y: auto; background: #fff; border: 1px solid var(--line);
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
+  }
+  .name-row { display: grid; gap: 4px; }
+  .name-row input {
+    min-height: 42px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; background: #fff;
+    font: inherit;
+  }
+  .type-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .type-chips .tool { min-height: 38px; padding: 0 10px; font-size: 13px; }
+  .h-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .stepper { display: flex; align-items: center; gap: 6px; }
+  .h-val { min-width: 78px; text-align: center; font-weight: 700; }
+  .h-input {
+    width: 56px; min-height: 40px; border: 1px solid var(--line); border-radius: 10px; text-align: center;
+    padding: 0 4px; font: inherit;
+  }
+  .plan-wrap svg circle.t4, .plan-wrap svg polygon.t4 {
+    fill: var(--c); fill-opacity: 0.22; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke;
+  }
+  .plan-wrap svg circle.t4.inner { fill: none; stroke-dasharray: 2 3; opacity: 0.8; }
+  .plan-wrap svg circle.t4.sel, .plan-wrap svg polygon.t4.sel {
+    stroke: #1d4ed8; stroke-width: 3.5; fill-opacity: 0.34;
+  }
+  .obj-link.cur { background: rgba(47, 93, 58, 0.12); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
+  .lg-item { display: inline-flex; align-items: center; gap: 5px; }
+  .lg-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  @media (min-width: 900px) {
+    .s4-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .s4-side { display: grid; gap: 12px; }
+    .s4-table { display: block; }
+    .s4-panel { position: static; max-height: none; box-shadow: none; margin: 0; }
+  }
   .obj-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 4px; max-height: 280px; overflow-y: auto; }
   .obj-link {
     display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; width: 100%;

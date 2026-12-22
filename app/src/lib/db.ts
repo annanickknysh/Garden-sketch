@@ -35,9 +35,31 @@ export interface ScaleInfo {
   by: number;
 }
 
+export type ObjectType =
+  | "bush"
+  | "tree"
+  | "conifer"
+  | "perennial"
+  | "grass"
+  | "tub"
+  | "pond"
+  | "path"
+  | "building"
+  | "other";
+
 export interface PlanObject {
   id: string;
   kind: "plant" | "pond" | "path" | "contour" | "building";
+  /** тип объекта для шага 4 */
+  type?: ObjectType;
+  /** название, например «Смородина» */
+  name?: string;
+  /** высота взрослого, метры */
+  heightM?: number;
+  /** высота «сейчас» для растений с двумя кольцами */
+  heightNowM?: number;
+  heightConfirmed?: boolean;
+  heightNowConfirmed?: boolean;
   /** центр и диаметр в пикселях снимка */
   cxPx: number;
   cyPx: number;
@@ -83,8 +105,15 @@ export interface Project {
   updatedAt: string;
 }
 
+export interface NameRecord {
+  name: string;
+  type: ObjectType;
+  heightM: number;
+  updatedAt: string;
+}
+
 const DB_NAME = "garden-sketch";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
@@ -95,6 +124,9 @@ function openDb(): Promise<IDBDatabase> {
       const db = req.result;
       if (!db.objectStoreNames.contains("projects")) {
         db.createObjectStore("projects", { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains("names")) {
+        db.createObjectStore("names", { keyPath: "name" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -138,6 +170,22 @@ export async function deleteProject(id: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction("projects", "readwrite");
   tx.objectStore("projects").delete(id);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function allNames(): Promise<NameRecord[]> {
+  const db = await openDb();
+  const list = await request(db.transaction("names").objectStore("names").getAll());
+  return (list as NameRecord[]).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function putName(rec: NameRecord): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("names", "readwrite");
+  tx.objectStore("names").put(JSON.parse(JSON.stringify(rec)));
   await new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
