@@ -10,6 +10,7 @@
     ribbon,
   } from "@garden-sketch/core";
   import type { ShapeRegion } from "@garden-sketch/core";
+  import { tick } from "svelte";
   import { go, saveCurrent, store } from "../lib/state.svelte";
   import type { PlanObject } from "../lib/db";
   import { toast } from "../lib/toast.svelte";
@@ -36,6 +37,8 @@
   let ringsDone = $state(false);
   let history = $state<PlanObject[][]>([]);
   let reviewIdx = $state(0);
+  let reviewing = $state(false);
+  let anim = 0;
   let tool = $state<"select" | "circle" | "contour" | "path">("select");
   let draft = $state<{ x: number; y: number }[]>([]);
   let selectedId = $state<string | null>(null);
@@ -46,10 +49,11 @@
   let dragMode = $state<"plant" | "shape" | "vertex" | null>(null);
   let dragVertex = $state(-1);
   const activePointers = new Map<number, { x: number; y: number }>();
-  let gesture:
+  let gesture = $state<
     | { kind: "pan"; x0: number; y0: number; panX0: number; panY0: number; moved: boolean }
     | { kind: "pinch"; dist: number; zoom0: number; panX0: number; panY0: number; cx: number; cy: number }
-    | null = null;
+    | null
+  >(null);
   let dragInfo: {
     start: { x: number; y: number };
     polygonPx: { x: number; y: number }[];
@@ -413,6 +417,10 @@
   const pending = $derived(objects.filter((o) => o.confidence < 0.6));
   const tooManyRings = $derived(objects.length > 45);
   const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
+  const reviewBox = $derived(reviewObj ? boxPx(reviewObj) : null);
+  // размер подписей и ручек постоянный на экране при любом зуме
+  const labelPx = $derived(Math.min(60, Math.max(9, 58 / zoom)));
+  const handleR = $derived(Math.min(30, Math.max(5, 30 / zoom)));
 
   function toImg(e: PointerEvent): { x: number; y: number } | null {
     if (!gridRaster) return null;
@@ -505,6 +513,7 @@
   }
 
   function zoomAt(factor: number, cx: number, cy: number) {
+    cancelAnimationFrame(anim);
     const next = Math.min(6, Math.max(0.7, zoom * factor));
     const k = next / zoom;
     panX = cx - (cx - panX) * k;
@@ -537,6 +546,7 @@
     if (step !== 3 || !project) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointers.size === 2) {
+      cancelAnimationFrame(anim);
       dragMode = null;
       dragInfo = null;
       const pts = [...activePointers.values()];
@@ -573,6 +583,7 @@
       return;
     }
     if (tool === "select") {
+      cancelAnimationFrame(anim);
       const sel = selected;
       if (sel && (sel.kind === "contour" || sel.kind === "path") && sel.polygonPx) {
         const pts = sel.kind === "contour" ? sel.polygonPx : (sel.linePx ?? []);
@@ -993,17 +1004,132 @@
     history = [...history.slice(-29), JSON.parse(JSON.stringify(objects)) as PlanObject[]];
   }
 
+  function boxPx(o: PlanObject): { x: number; y: number; w: number; h: number } {
+    const poly = o.polygonPx;
+    if (poly && poly.length) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const q of poly) {
+        if (q.x < minX) minX = q.x;
+        if (q.x > maxX) maxX = q.x;
+        if (q.y < minY) minY = q.y;
+        if (q.y > maxY) maxY = q.y;
+      }
+      const pad = Math.max(4, (maxX - minX + (maxY - minY)) * 0.01);
+      return { x: minX - pad, y: minY - pad, w: maxX - minX + 2 * pad, h: maxY - minY + 2 * pad };
+    }
+    const r = o.diameterPx / 2;
+    const pad = Math.max(4, o.diameterPx * 0.05);
+    return { x: o.cxPx - r - pad, y: o.cyPx - r - pad, w: o.diameterPx + 2 * pad, h: o.diameterPx + 2 * pad };
+  }
+
+  function animateView(z1: number, x1: number, y1: number) {
+    cancelAnimationFrame(anim);
+    const z0 = zoom;
+    const x0 = panX;
+    const y0 = panY;
+    const t0 = performance.now();
+    const dur = 320;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      zoom = z0 + (z1 - z0) * e;
+      panX = x0 + (x1 - x0) * e;
+      panY = y0 + (y1 - y0) * e;
+      if (k < 1) anim = requestAnimationFrame(step);
+    };
+    anim = requestAnimationFrame(step);
+  }
+
+  function focusOn(o: PlanObject) {
+    const wrap = document.querySelector(".plan-wrap") as HTMLElement | null;
+    if (!wrap || !gridRaster) return;
+    const rect = wrap.getBoundingClientRect();
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    if (!w || !h) return;
+    const s0 = w / gridRaster.width;
+    const b = boxPx(o);
+    const bx = (b.x + b.w / 2) * s0;
+    const by = (b.y + b.h / 2) * s0;
+    // масштаб: объект занимает не больше ~45 % меньшей стороны видимой части
+    const visW = Math.min(w, window.innerWidth - 24);
+    const visH = Math.min(h, window.innerHeight - 140);
+    const target = Math.min(10, Math.max(1, (Math.min(visW, visH) * 0.45) / Math.max(4, b.w * s0)));
+    // куда в координатах .plan-wrap должен попасть объект: центр видимой части плана
+    const vL = Math.max(rect.left, 0);
+    const vR = Math.min(rect.right, window.innerWidth);
+    const vT = Math.max(rect.top, 64);
+    const vB = Math.min(rect.bottom, window.innerHeight - 84);
+    let cx = (vL + vR) / 2 - rect.left;
+    let cy = (vT + vB) / 2 - rect.top;
+    if (vB <= vT) {
+      cx = w / 2;
+      cy = h / 2;
+    }
+    cx = Math.min(w, Math.max(0, cx));
+    cy = Math.min(h, Math.max(0, cy));
+    animateView(target, cx - target * bx, cy - target * by);
+  }
+
+  async function focusReviewNow() {
+    await tick();
+    if (!reviewing) return;
+    if (reviewIdx >= pending.length) {
+      reviewing = false;
+      toast("Все сомнительные проверены");
+      return;
+    }
+    const o = pending[reviewIdx];
+    if (!o) return;
+    selectedId = null;
+    focusOn(o);
+  }
+
+  async function waitForScroll() {
+    const wrap = document.querySelector(".plan-wrap");
+    if (!wrap) return;
+    wrap.scrollIntoView({ block: "center" });
+    let last = window.scrollY;
+    let stable = 0;
+    for (let i = 0; i < 45; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      const y = window.scrollY;
+      stable = Math.abs(y - last) < 0.5 ? stable + 1 : 0;
+      last = y;
+      if (stable >= 3) return;
+    }
+  }
+
+  async function startReview() {
+    if (!reviewObj) return;
+    reviewing = true;
+    reviewIdx = Math.min(reviewIdx, pending.length - 1);
+    selectedId = null;
+    await tick();
+    await waitForScroll();
+    await focusReviewNow();
+  }
+
+  async function skipReview() {
+    reviewIdx = reviewIdx + 1;
+    await focusReviewNow();
+  }
+
   async function confirmObject(id: string) {
     remember();
     await saveCurrent({
       objects: objects.map((o) => (o.id === id ? { ...o, confidence: 1, manual: true } : o)),
     });
+    if (reviewing) await focusReviewNow();
   }
 
   async function deleteObject(id: string) {
     remember();
     await saveCurrent({ objects: objects.filter((o) => o.id !== id) });
-    reviewIdx = Math.max(0, reviewIdx - 1);
+    if (reviewing) await focusReviewNow();
   }
 
   async function undoObjects() {
@@ -1243,9 +1369,15 @@
             <span class="muted">№ {objects.indexOf(reviewObj) + 1} · {sizeLabel(reviewObj)}</span>
           </div>
           <div class="review-actions">
-            <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
-            <button class="btn" onclick={() => (reviewIdx = reviewIdx + 1)}>Пропустить</button>
-            <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
+            {#if reviewing}
+              <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
+              <button class="btn" onclick={skipReview}>Пропустить</button>
+              <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
+              <button class="btn" onclick={() => (reviewing = false)}>Пауза</button>
+            {:else}
+              <button class="btn" onclick={startReview}>Начать проверку</button>
+              <button class="btn danger" onclick={() => deleteObject(reviewObj.id)}>Удалить</button>
+            {/if}
           </div>
         </div>
       {/if}
@@ -1351,13 +1483,29 @@
             {/if}
           {/each}
           {#each objects as o, i}
-            <text x={o.cxPx} y={o.cyPx} dominant-baseline="central" text-anchor="middle" class="num-label"
+            <text
+              x={o.cxPx}
+              y={o.cyPx}
+              dominant-baseline="central"
+              text-anchor="middle"
+              class="num-label"
+              style={`font-size:${labelPx.toFixed(1)}px;stroke-width:${(labelPx * 0.24).toFixed(1)}px`}
               >{i + 1}{o.confidence < 0.6 ? "?" : ""}</text
             >
           {/each}
+          {#if reviewBox}
+            <rect
+              x={reviewBox.x}
+              y={reviewBox.y}
+              width={reviewBox.w}
+              height={reviewBox.h}
+              rx={5 / zoom}
+              class="review-ring"
+            />
+          {/if}
           {#if selected && (selected.kind === "contour" || selected.kind === "path")}
             {#each (selected.kind === "contour" ? (selected.polygonPx ?? []) : (selected.linePx ?? [])) as q}
-              <circle cx={q.x} cy={q.y} r="9" class="handle-pt" />
+              <circle cx={q.x} cy={q.y} r={handleR} class="handle-pt" />
             {/each}
           {/if}
           {#if draft.length}
@@ -1521,8 +1669,12 @@
   }
   .obj-link:active { background: rgba(47, 93, 58, 0.08); }
   .obj-num { font-weight: 700; }
-  .review-actions { display: flex; gap: 8px; }
-  .review-actions .btn { flex: 1; min-height: 44px; padding: 0 8px; }
+  .review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .review-actions .btn { flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 12px; white-space: nowrap; }
+  .plan-wrap svg rect.review-ring {
+    fill: none; stroke: #e07a1f; stroke-width: 5; stroke-dasharray: 16 10;
+    vector-effect: non-scaling-stroke; pointer-events: none;
+  }
   .btn.danger { color: var(--danger); }
   .btn.small { min-height: 44px; padding: 0 14px; font-size: 14px; }
   .card.notice .act { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
