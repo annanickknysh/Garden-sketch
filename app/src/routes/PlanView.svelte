@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { detectGrid, detectRings, groupConcentric } from "@garden-sketch/core";
+  import { detectGrid, detectPaths, detectRings, detectWater, groupConcentric } from "@garden-sketch/core";
+  import type { ShapeRegion } from "@garden-sketch/core";
   import { go, saveCurrent, store } from "../lib/state.svelte";
   import type { PlanObject } from "../lib/db";
   import { toast } from "../lib/toast.svelte";
@@ -76,6 +77,22 @@
     project?.rasters.find((r) => r.kind === (project?.grid?.kind ?? "plants")) ?? plants,
   );
 
+  async function rasterPixels(dataUrl: string) {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("image"));
+      i.src = dataUrl;
+    });
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, c.width, c.height);
+    return { width: c.width, height: c.height, data: px.data };
+  }
+
   async function ensureGrid() {
     if (!project || project.grid || gridBusy) return;
     const raster = project.rasters.find((r) => r.kind === "plants") ?? project.rasters[0];
@@ -118,23 +135,12 @@
     ringsBusy = true;
     ringsError = "";
     try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const i = new Image();
-        i.onload = () => resolve(i);
-        i.onerror = () => reject(new Error("image"));
-        i.src = raster.dataUrl;
-      });
-      const c = document.createElement("canvas");
-      c.width = img.naturalWidth;
-      c.height = img.naturalHeight;
-      const ctx = c.getContext("2d", { willReadFrequently: true })!;
-      ctx.drawImage(img, 0, 0);
-      const idata = ctx.getImageData(0, 0, c.width, c.height);
-      const found = detectRings({ width: c.width, height: c.height, data: idata.data });
-      const groups = groupConcentric(found);
       const g = project.grid;
       const mpp = project.cellMeters / g.cellPx;
-      const objects = groups.map((grp) => ({
+      const idata = await rasterPixels(raster.dataUrl);
+      const found = detectRings(idata);
+      const groups = groupConcentric(found);
+      const objects: PlanObject[] = groups.map((grp) => ({
         id: crypto.randomUUID(),
         kind: "plant" as const,
         cxPx: grp.x,
@@ -147,8 +153,35 @@
         innerDiameterM: grp.inner ? grp.inner.diameterPx * mpp : undefined,
         confidence: grp.outer.confidence,
       }));
+
+      const other = project.rasters.find((r) => r.kind === "other");
+      if (other) {
+        const odata = await rasterPixels(other.dataUrl);
+        const shapeObj = (s: ShapeRegion, kind: "pond" | "path"): PlanObject => ({
+          id: crypto.randomUUID(),
+          kind,
+          cxPx: s.centroid.x,
+          cyPx: s.centroid.y,
+          diameterPx: 0,
+          cxM: (s.centroid.x - g.offsetX) * mpp,
+          cyM: (s.centroid.y - g.offsetY) * mpp,
+          diameterM: 0,
+          polygonPx: s.polygon,
+          polygonM: s.polygon.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+          widthPx: s.widthPx,
+          widthM: s.widthPx * mpp,
+          areaM2: s.areaPx * mpp * mpp,
+          confidence: s.confidence,
+        });
+        for (const s of detectWater(odata)) objects.push(shapeObj(s, "pond"));
+        for (const s of detectPaths(odata)) objects.push(shapeObj(s, "path"));
+      }
+
       await saveCurrent({ objects });
-      toast(`Найдено растений: ${objects.length}`);
+      const nP = objects.filter((o) => o.kind === "plant").length;
+      const nW = objects.filter((o) => o.kind === "pond").length;
+      const nR = objects.filter((o) => o.kind === "path").length;
+      toast(`Растений: ${nP}, прудов: ${nW}, дорожек: ${nR}`);
     } catch (err) {
       console.error(err);
       ringsError = "Не удалось распознать снимок.";
@@ -201,6 +234,18 @@
   }
 
   const objects = $derived<PlanObject[]>(project?.objects ?? []);
+  const nPlants = $derived(objects.filter((o) => o.kind === "plant").length);
+  const nPonds = $derived(objects.filter((o) => o.kind === "pond").length);
+  const nPaths = $derived(objects.filter((o) => o.kind === "path").length);
+  const summary = $derived(
+    [
+      nPlants ? `Растений: ${nPlants}` : "",
+      nPonds ? `прудов: ${nPonds}` : "",
+      nPaths ? `дорожек и настилов: ${nPaths}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || "Ничего не найдено",
+  );
   const pending = $derived(objects.filter((o) => o.confidence < 0.6));
   const tooManyRings = $derived(objects.length > 45);
   const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
@@ -376,12 +421,7 @@
     {:else if ringsError}
       <div class="card notice warn">{ringsError}</div>
     {:else if project.objects && gridRaster}
-      <div class="card status">
-        Найдено растений: {project.objects.length}
-        {#if project.objects.length}
-          · диаметры {Math.min(...project.objects.map((o) => o.diameterM)).toFixed(1).replace(".", ",")}–{Math.max(...project.objects.map((o) => o.diameterM)).toFixed(1).replace(".", ",")} м
-        {/if}
-      </div>
+      <div class="card status">{summary}</div>
 
       {#if tooManyRings}
         <div class="card notice warn">
@@ -394,7 +434,13 @@
         <div class="card review">
           <div class="row">
             <strong>Проверьте {Math.min(reviewIdx + 1, pending.length)} из {pending.length}</strong>
-            <span class="muted">круг {reviewObj.diameterM.toFixed(1).replace(".", ",")} м</span>
+            <span class="muted"
+              >{reviewObj.kind === "plant"
+                ? `круг ${reviewObj.diameterM.toFixed(1).replace(".", ",")} м`
+                : reviewObj.kind === "pond"
+                  ? "пруд"
+                  : `дорожка ${(reviewObj.widthM ?? 0).toFixed(1).replace(".", ",")} м`}</span
+            >
           </div>
           <div class="review-actions">
             <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
@@ -408,14 +454,21 @@
         <img src={gridRaster.dataUrl} alt="План с распознанными растениями" />
         <svg viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`} role="presentation">
           {#each project.objects as o (o.id)}
-            <circle
-              cx={o.cxPx}
-              cy={o.cyPx}
-              r={o.diameterPx / 2}
-              class={o.confidence < 0.6 ? "obj doubt" : "obj"}
-            />
-            {#if o.innerDiameterPx}
-              <circle cx={o.cxPx} cy={o.cyPx} r={o.innerDiameterPx / 2} class="obj inner" />
+            {#if o.kind === "plant"}
+              <circle
+                cx={o.cxPx}
+                cy={o.cyPx}
+                r={o.diameterPx / 2}
+                class={o.confidence < 0.6 ? "obj doubt" : "obj"}
+              />
+              {#if o.innerDiameterPx}
+                <circle cx={o.cxPx} cy={o.cyPx} r={o.innerDiameterPx / 2} class="obj inner" />
+              {/if}
+            {:else if o.polygonPx}
+              <polygon
+                points={o.polygonPx.map((pt) => `${pt.x},${pt.y}`).join(" ")}
+                class={o.kind === "pond" ? "shape pond" : "shape path"}
+              />
             {/if}
           {/each}
         </svg>
@@ -497,6 +550,9 @@
   .plan-wrap svg circle.obj { fill: rgba(47, 93, 58, 0.12); stroke: #2f5d3a; stroke-width: 2; vector-effect: non-scaling-stroke; }
   .plan-wrap svg circle.obj.doubt { stroke: #b26a1f; stroke-dasharray: 6 4; fill: rgba(178, 106, 31, 0.08); }
   .plan-wrap svg circle.obj.inner { stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
+  .plan-wrap svg polygon.shape { stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg polygon.shape.pond { fill: rgba(70, 140, 200, 0.2); stroke: #2b6fa0; }
+  .plan-wrap svg polygon.shape.path { fill: rgba(178, 106, 31, 0.12); stroke: #b26a1f; }
   .review { margin-bottom: 12px; display: grid; gap: 10px; }
   .review-actions { display: flex; gap: 8px; }
   .review-actions .btn { flex: 1; min-height: 44px; padding: 0 8px; }
