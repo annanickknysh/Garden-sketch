@@ -40,6 +40,13 @@
   let history = $state<PlanObject[][]>([]);
   let reviewIdx = $state(0);
   let sel4 = $state<string[]>([]);
+  let pend4 = $state<{
+    type: ObjectType;
+    heightM: number;
+    heightNowM?: number;
+    heightConfirmed: boolean;
+    heightNowConfirmed?: boolean;
+  } | null>(null);
   let typesDone = $state(false);
   let namesLoaded = false;
   let nameList = $state<{ name: string; type: ObjectType; heightM: number; updatedAt: string }[]>([]);
@@ -466,6 +473,29 @@
     return o.type ?? defaultTypeFor(o);
   }
 
+  function curType(): ObjectType {
+    if (pend4) return pend4.type;
+    const o = sel4First;
+    return o ? typeOf(o) : "bush";
+  }
+  function curHeight(): number {
+    if (pend4) return pend4.heightM;
+    const o = sel4First;
+    return o ? (o.heightM ?? typeInfo(typeOf(o)).height) : 0;
+  }
+  function curNow(): number {
+    if (pend4 && pend4.heightNowM != null) return pend4.heightNowM;
+    const o = sel4First;
+    if (!o) return 0;
+    return o.heightNowM ?? ratioHeightNow(o) ?? (o.heightM ?? typeInfo(typeOf(o)).height);
+  }
+  function curConf(): boolean {
+    return pend4 ? pend4.heightConfirmed : Boolean(sel4First?.heightConfirmed);
+  }
+  function curNowConf(): boolean {
+    return pend4 ? Boolean(pend4.heightNowConfirmed) : Boolean(sel4First?.heightNowConfirmed);
+  }
+
   function fmtM(n: number): string {
     return (Math.round(n * 10) / 10).toFixed(1).replace(".", ",");
   }
@@ -544,7 +574,10 @@
     } else {
       typesDone = false;
     }
-    if (step !== 4 && sel4.length) sel4 = [];
+    if (step !== 4 && sel4.length) {
+      sel4 = [];
+      pend4 = null;
+    }
   });
 
   $effect(() => {
@@ -552,6 +585,7 @@
   });
 
   async function focusSel4(o: PlanObject) {
+    pend4 = null;
     sel4 = [o.id];
     if (window.innerWidth >= 900) return;
     await tick();
@@ -562,6 +596,18 @@
 
   async function setType(type: ObjectType) {
     const info = typeInfo(type);
+    if (pend4) {
+      const base = sel4First;
+      const next = { ...pend4, type };
+      if (!pend4.heightConfirmed) {
+        next.heightM = info.height;
+        if (base?.kind === "plant" && base.innerDiameterPx) {
+          next.heightNowM = ratioHeightNow({ ...base, heightM: info.height }) ?? info.height;
+        }
+      }
+      pend4 = next;
+      return;
+    }
     await patchSel((o) => {
       if (typeOf(o) === type) return o;
       const next: PlanObject = { ...o, type };
@@ -574,6 +620,21 @@
   }
 
   async function bumpHeight(target: "adult" | "now", delta: number) {
+    if (pend4) {
+      if (target === "adult") {
+        const h = Math.min(30, Math.max(0, Math.round((pend4.heightM + delta) * 10) / 10));
+        const base = sel4First;
+        const next = { ...pend4, heightM: h, heightConfirmed: true };
+        if (base?.kind === "plant" && base.innerDiameterPx && !pend4.heightNowConfirmed) {
+          next.heightNowM = ratioHeightNow({ ...base, heightM: h }) ?? h;
+        }
+        pend4 = next;
+      } else {
+        const h = Math.min(30, Math.max(0, Math.round((curNow() + delta) * 10) / 10));
+        pend4 = { ...pend4, heightNowM: h, heightNowConfirmed: true };
+      }
+      return;
+    }
     await patchSel((o) => {
       if (target === "adult") {
         const cur = o.heightM ?? typeInfo(typeOf(o)).height;
@@ -594,6 +655,19 @@
     const v = Number(raw.replace(",", ".").replace(/[^\d.]/g, ""));
     if (!Number.isFinite(v)) return;
     const h = Math.min(30, Math.max(0, Math.round(v * 10) / 10));
+    if (pend4) {
+      if (target === "adult") {
+        const base = sel4First;
+        const next = { ...pend4, heightM: h, heightConfirmed: true };
+        if (base?.kind === "plant" && base.innerDiameterPx && !pend4.heightNowConfirmed) {
+          next.heightNowM = ratioHeightNow({ ...base, heightM: h }) ?? h;
+        }
+        pend4 = next;
+      } else {
+        pend4 = { ...pend4, heightNowM: h, heightNowConfirmed: true };
+      }
+      return;
+    }
     await patchSel((o) => {
       if (target === "adult") {
         const next: PlanObject = { ...o, heightM: h, heightConfirmed: true };
@@ -607,6 +681,16 @@
   }
 
   async function confirmHeights() {
+    if (pend4) {
+      const base = sel4First;
+      const next = { ...pend4, heightConfirmed: true };
+      if (base?.kind === "plant" && base.innerDiameterPx) {
+        next.heightNowM = pend4.heightNowM ?? ratioHeightNow({ ...base, heightM: pend4.heightM }) ?? pend4.heightM;
+        next.heightNowConfirmed = true;
+      }
+      pend4 = next;
+      return;
+    }
     await patchSel((o) => {
       const next: PlanObject = { ...o, heightConfirmed: true };
       if (o.kind === "plant" && o.innerDiameterPx) {
@@ -656,6 +740,39 @@
   }
 
   async function closeSel4() {
+    if (pend4) {
+      const p = pend4;
+      const ids = new Set(sel4);
+      remember();
+      await saveCurrent({
+        objects: objects.map((o) => {
+          if (!ids.has(o.id)) return o;
+          const next: PlanObject = {
+            ...o,
+            type: p.type,
+            heightM: p.heightM,
+            heightConfirmed: p.heightConfirmed,
+          };
+          if (o.kind === "plant" && o.innerDiameterPx) {
+            next.heightNowM = p.heightNowM ?? ratioHeightNow({ ...o, heightM: p.heightM }) ?? undefined;
+            next.heightNowConfirmed = Boolean(p.heightNowConfirmed);
+          }
+          return next;
+        }),
+      });
+      pend4 = null;
+      const doneIds = ids;
+      const nextOne = (project?.objects ?? []).find(
+        (o) => !o.heightConfirmed && !doneIds.has(o.id),
+      );
+      if (nextOne) {
+        await focusSel4(nextOne);
+      } else {
+        sel4 = [];
+        toast("Применено к выбранным");
+      }
+      return;
+    }
     await commitName();
     const done = sel4First?.id;
     const nextOne = objects.find((o) => !o.heightConfirmed && o.id !== done) ?? null;
@@ -678,26 +795,16 @@
         .map((o) => o.id),
     );
     ids.add(base.id);
-    // значения базового объекта (тип, высота, подтверждение) переносятся на всех похожих
-    remember();
-    await saveCurrent({
-      objects: objects.map((o) => {
-        if (!ids.has(o.id) || o.id === base.id) return o;
-        const next: PlanObject = {
-          ...o,
-          type: t,
-          heightM: base.heightM,
-          heightConfirmed: base.heightConfirmed,
-        };
-        if (o.kind === "plant" && o.innerDiameterPx) {
-          next.heightNowM = base.heightNowM ?? ratioHeightNow({ ...o, heightM: base.heightM }) ?? undefined;
-          next.heightNowConfirmed = base.heightNowConfirmed;
-        }
-        return next;
-      }),
-    });
+    // только выбираем; значения применяются кнопкой «Готово»
     sel4 = [...ids];
-    toast(`Похожих на № ${objects.indexOf(base) + 1}: ${ids.size} — высота перенесена`);
+    pend4 = {
+      type: t,
+      heightM: base.heightM ?? typeInfo(t).height,
+      heightNowM: base.heightNowM,
+      heightConfirmed: base.heightConfirmed ?? false,
+      heightNowConfirmed: base.heightNowConfirmed,
+    };
+    toast(`Похожих на № ${objects.indexOf(base) + 1}: ${ids.size}. Проверьте и нажмите «Готово»`);
   }
 
   function toImg(e: PointerEvent): { x: number; y: number } | null {
@@ -864,6 +971,7 @@
     if (step === 4) {
       cancelAnimationFrame(anim);
       const hit = hitObject(pt.x, pt.y) ?? hitShape(pt.x, pt.y);
+      if (!hit) pend4 = null;
       sel4 = hit ? [hit.id] : [];
       if (hit) void focusSel4(hit);
       return;
@@ -1998,7 +2106,7 @@
               <div class="row">
                 <strong
                   >{sel4Objs.length === 1 ? `№ ${objects.indexOf(sel4First) + 1}` : `Выбрано ${sel4Objs.length}`}
-                  · {typeInfo(typeOf(sel4First)).label}</strong
+                  · {typeInfo(curType()).label}</strong
                 >
                 <span class="muted">{s4sizeText()}</span>
               </div>
@@ -2017,7 +2125,7 @@
               <div class="type-chips" role="group" aria-label="Тип">
                 {#each sel4Types as tt (tt.id)}
                   <button
-                    class={typeOf(sel4First) === tt.id ? "tool active" : "tool"}
+                    class={curType() === tt.id ? "tool active" : "tool"}
                     onclick={() => setType(tt.id)}>{tt.label}</button
                   >
                 {/each}
@@ -2031,8 +2139,7 @@
                 <div class="stepper">
                   <button class="zbtn" aria-label="Ниже" onclick={() => bumpHeight("adult", -0.1)}>−</button>
                   <span class="h-val"
-                    >{fmtM(sel4First.heightM ?? typeInfo(typeOf(sel4First)).height)} м{#if !sel4First.heightConfirmed}
-                      ?{/if}</span
+                    >{fmtM(curHeight())} м{#if !curConf()} ?{/if}</span
                   >
                   <button class="zbtn" aria-label="Выше" onclick={() => bumpHeight("adult", 0.1)}>+</button>
                   <input
@@ -2040,7 +2147,7 @@
                     type="text"
                     inputmode="decimal"
                     aria-label="Высота числом"
-                    value={fmtM(sel4First.heightM ?? typeInfo(typeOf(sel4First)).height)}
+                    value={fmtM(curHeight())}
                     onchange={(e) => setHeightValue("adult", e.currentTarget.value)}
                   />
                 </div>
@@ -2051,8 +2158,7 @@
                   <div class="stepper">
                     <button class="zbtn" aria-label="Ниже" onclick={() => bumpHeight("now", -0.1)}>−</button>
                     <span class="h-val"
-                      >{fmtM(sel4First.heightNowM ?? ratioHeightNow(sel4First) ?? sel4First.heightM ?? 0)} м{#if !sel4First.heightNowConfirmed}
-                        ?{/if}</span
+                      >{fmtM(curNow())} м{#if !curNowConf()} ?{/if}</span
                     >
                     <button class="zbtn" aria-label="Выше" onclick={() => bumpHeight("now", 0.1)}>+</button>
                     <input
@@ -2060,14 +2166,14 @@
                       type="text"
                       inputmode="decimal"
                       aria-label="Высота сейчас числом"
-                      value={fmtM(sel4First.heightNowM ?? ratioHeightNow(sel4First) ?? sel4First.heightM ?? 0)}
+                      value={fmtM(curNow())}
                       onchange={(e) => setHeightValue("now", e.currentTarget.value)}
                     />
                   </div>
                 </div>
               {/if}
               <div class="review-actions">
-                {#if !sel4First.heightConfirmed}
+                {#if !curConf()}
                   <button class="btn" onclick={confirmHeights}>Высота верна</button>
                 {/if}
                 <button class="btn" onclick={selectSimilar}>Выбрать похожие</button>
