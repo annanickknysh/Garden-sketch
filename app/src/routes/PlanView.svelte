@@ -1,5 +1,12 @@
 <script lang="ts">
-  import { detectGrid, detectPaths, detectRings, detectWater, groupConcentric } from "@garden-sketch/core";
+  import {
+    detectGrid,
+    detectOpenRings,
+    detectPaths,
+    detectRings,
+    detectWater,
+    groupConcentric,
+  } from "@garden-sketch/core";
   import type { ShapeRegion } from "@garden-sketch/core";
   import { go, saveCurrent, store } from "../lib/state.svelte";
   import type { PlanObject } from "../lib/db";
@@ -153,6 +160,29 @@
         innerDiameterM: grp.inner ? grp.inner.diameterPx * mpp : undefined,
         confidence: grp.outer.confidence,
       }));
+
+      // незамкнутые кольца: контур с просветом и точкой в центре — предложение
+      const open = detectOpenRings(idata).filter(
+        (o) =>
+          !found.some(
+            (c) =>
+              Math.hypot(c.x - o.x, c.y - o.y) < c.diameterPx * 0.3 &&
+              Math.abs(c.diameterPx - o.diameterPx) / c.diameterPx < 0.35,
+          ),
+      );
+      for (const o of open) {
+        objects.push({
+          id: crypto.randomUUID(),
+          kind: "plant",
+          cxPx: o.x,
+          cyPx: o.y,
+          diameterPx: o.diameterPx,
+          cxM: (o.x - g.offsetX) * mpp,
+          cyM: (o.y - g.offsetY) * mpp,
+          diameterM: o.diameterPx * mpp,
+          confidence: o.confidence,
+        });
+      }
 
       const other = project.rasters.find((r) => r.kind === "other");
       if (other) {

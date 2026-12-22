@@ -274,3 +274,126 @@ export function detectRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
 export function diameterMeters(diameterPx: number, mpp: number): number {
   return diameterPx * mpp;
 }
+
+
+/**
+ * Незамкнутые кольца: контур с просветом. Замкнутую область внутри такого
+ * кольца найти нельзя, поэтому опора — точка в центре кольца (её рисует
+ * автор плана). От точки пускаем 72 луча и ищем линию; если она есть почти
+ * по всем направлениям, но с просветом — это кольцо-кандидат, приложение
+ * его предлагает, а вы решаете (уверенность всегда ниже 0,6).
+ */
+export function detectOpenRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
+  const cfg = { ...DEFAULTS, ...opts };
+  const { width: w, height: h } = img;
+  const mask = greenMask(img);
+
+  // точки в центре: маленькие зелёные компоненты
+  const seen = new Uint8Array(w * h);
+  const stack = new Int32Array(w * h);
+  const dots: { x: number; y: number }[] = [];
+  for (let start = 0; start < w * h; start++) {
+    if (!mask[start] || seen[start]) continue;
+    let top = 0;
+    stack[top++] = start;
+    seen[start] = 1;
+    let area = 0;
+    let sx = 0;
+    let sy = 0;
+    let minX = w;
+    let maxX = -1;
+    let minY = h;
+    let maxY = -1;
+    while (top > 0) {
+      const p = stack[--top]!;
+      const y = (p / w) | 0;
+      const x = p - y * w;
+      area++;
+      sx += x;
+      sy += y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const xx = x + dx;
+          const yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const q = yy * w + xx;
+          if (mask[q] && !seen[q]) {
+            seen[q] = 1;
+            stack[top++] = q;
+          }
+        }
+      }
+    }
+    const bw = maxX - minX + 1;
+    const bh = maxY - minY + 1;
+    if (area >= 4 && area <= 80 && bw <= 14 && bh <= 14 && Math.min(bw, bh) / Math.max(bw, bh) >= 0.6) {
+      dots.push({ x: sx / area, y: sy / area });
+    }
+  }
+
+  const found: Ring[] = [];
+  const angles = 72;
+  const maxR = Math.min(240, Math.max(w, h) / 3);
+
+  for (const dot of dots) {
+    // луч: первая зелёная линия на расстоянии от точки
+    const hits: { a: number; r: number; t: number }[] = [];
+    for (let k = 0; k < angles; k++) {
+      const a = (2 * Math.PI * k) / angles;
+      const dx = Math.cos(a);
+      const dy = Math.sin(a);
+      let r = 4;
+      let run = 0;
+      let startR = 0;
+      for (; r < maxR; r++) {
+        const x = Math.round(dot.x + dx * r);
+        const y = Math.round(dot.y + dy * r);
+        if (x < 0 || y < 0 || x >= w || y >= h) break;
+        if (mask[y * w + x]) {
+          if (!run) startR = r;
+          run++;
+        } else if (run) {
+          break;
+        }
+      }
+      if (run >= 1 && run <= 16) hits.push({ a, r: startR, t: run });
+    }
+    if (hits.length < angles * 0.45) continue;
+    const rs = hits.map((z) => z.r).sort((a, b) => a - b);
+    const radius = rs[Math.floor(rs.length / 2)]!;
+    const ts = hits.map((z) => z.t).sort((a, b) => a - b);
+    const thickness = ts[Math.floor(ts.length / 2)]!;
+    const diameter = 2 * (radius + thickness / 2);
+    if (diameter < cfg.minDiameterPx || diameter > cfg.maxDiameterPx) continue;
+
+    // покрытие окружности радиусом radius (допуск ±2 px)
+    const tol = Math.max(2, Math.round(radius * 0.08));
+    let covered = 0;
+    for (let k = 0; k < angles; k++) {
+      const a = (2 * Math.PI * k) / angles;
+      let ok = false;
+      for (let r = radius - tol; r <= radius + tol && !ok; r++) {
+        const x = Math.round(dot.x + Math.cos(a) * r);
+        const y = Math.round(dot.y + Math.sin(a) * r);
+        if (x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x]) ok = true;
+      }
+      if (ok) covered++;
+    }
+    const coverage = covered / angles;
+    if (coverage < 0.7 || coverage > 0.985) continue;
+
+    found.push({
+      x: dot.x,
+      y: dot.y,
+      diameterPx: diameter,
+      // незамкнутое кольцо — всегда предложение: ниже порога 0,6
+      confidence: Math.min(0.55, coverage * 0.6),
+    });
+  }
+  return found;
+}
