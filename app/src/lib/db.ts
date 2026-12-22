@@ -37,7 +37,7 @@ export interface ScaleInfo {
 
 export interface PlanObject {
   id: string;
-  kind: "plant" | "pond" | "path" | "contour";
+  kind: "plant" | "pond" | "path" | "contour" | "building";
   /** центр и диаметр в пикселях снимка */
   cxPx: number;
   cyPx: number;

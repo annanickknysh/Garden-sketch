@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    detectBuildings,
     detectGrid,
     detectOpenRings,
     detectPaths,
@@ -39,6 +40,23 @@
   let draft = $state<{ x: number; y: number }[]>([]);
   let selectedId = $state<string | null>(null);
   let dragging = $state(false);
+  let zoom = $state(1);
+  let panX = $state(0);
+  let panY = $state(0);
+  let dragMode = $state<"plant" | "shape" | "vertex" | null>(null);
+  let dragVertex = $state(-1);
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let gesture:
+    | { kind: "pan"; x0: number; y0: number; panX0: number; panY0: number; moved: boolean }
+    | { kind: "pinch"; dist: number; zoom0: number; panX0: number; panY0: number; cx: number; cy: number }
+    | null = null;
+  let dragInfo: {
+    start: { x: number; y: number };
+    polygonPx: { x: number; y: number }[];
+    linePx?: { x: number; y: number }[];
+    cx: number;
+    cy: number;
+  } | null = null;
   let measuring = $state(false);
   let measurePts = $state<{ x: number; y: number }[]>([]);
   let scaleMode = $state(false);
@@ -222,6 +240,22 @@
       });
       for (const s of detectWater(odata)) objects.push(shapeObj(s, "pond"));
       for (const s of detectPaths(odata)) objects.push(shapeObj(s, "path"));
+      for (const s of detectBuildings(odata, { mpp: mppV })) {
+        objects.push({
+          id: crypto.randomUUID(),
+          kind: "building",
+          cxPx: s.centroid.x,
+          cyPx: s.centroid.y,
+          diameterPx: 0,
+          cxM: (s.centroid.x - ox) * mpp,
+          cyM: (s.centroid.y - oy) * mpp,
+          diameterM: 0,
+          polygonPx: s.polygon,
+          polygonM: s.polygon.map((pt) => ({ x: (pt.x - ox) * mpp, y: (pt.y - oy) * mpp })),
+          areaM2: s.areaPx * mpp * mpp,
+          confidence: s.confidence,
+        });
+      }
     }
     return objects;
   }
@@ -230,7 +264,8 @@
     const nP = list.filter((o) => o.kind === "plant").length;
     const nW = list.filter((o) => o.kind === "pond").length;
     const nR = list.filter((o) => o.kind === "path").length;
-    toast(`Растений: ${nP}, прудов: ${nW}, дорожек: ${nR}`);
+    const nB = list.filter((o) => o.kind === "building").length;
+    toast(`Растений: ${nP}, прудов: ${nW}, дорожек: ${nR}, зданий: ${nB}`);
   }
 
   async function ensureRings() {
@@ -363,11 +398,13 @@
   const nPonds = $derived(objects.filter((o) => o.kind === "pond").length);
   const nPaths = $derived(objects.filter((o) => o.kind === "path").length);
   const nContours = $derived(objects.filter((o) => o.kind === "contour").length);
+  const nBuildings = $derived(objects.filter((o) => o.kind === "building").length);
   const summary = $derived(
     [
       nPlants ? `Растений: ${nPlants}` : "",
       nPonds ? `прудов: ${nPonds}` : "",
       nPaths ? `дорожек и настилов: ${nPaths}` : "",
+      nBuildings ? `зданий: ${nBuildings}` : "",
       nContours ? `контуров: ${nContours}` : "",
     ]
       .filter(Boolean)
@@ -420,6 +457,43 @@
     return null;
   }
 
+  function fmt(n: number): string {
+    return n.toFixed(1).replace(".", ",");
+  }
+
+  function bboxM(o: PlanObject): { w: number; h: number } | null {
+    const p = o.polygonM ?? o.polygonPx ?? [];
+    if (!p.length) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const q of p) {
+      if (q.x < minX) minX = q.x;
+      if (q.x > maxX) maxX = q.x;
+      if (q.y < minY) minY = q.y;
+      if (q.y > maxY) maxY = q.y;
+    }
+    return { w: maxX - minX, h: maxY - minY };
+  }
+
+  function sizeLabel(o: PlanObject): string {
+    if (o.kind === "plant") {
+      const now = o.innerDiameterPx ? ` · сейчас ${fmt(o.innerDiameterM ?? 0)} м` : "";
+      return `круг ${fmt(o.diameterM)} м${now}`;
+    }
+    if (o.kind === "building") {
+      const b = bboxM(o);
+      return b ? `${fmt(b.w)} × ${fmt(b.h)} м` : "";
+    }
+    if (o.kind === "path") return `ширина ${fmt(o.widthM ?? 0)} м`;
+    return `площадь ${fmt(o.areaM2 ?? 0)} м²`;
+  }
+
+  function canvasStyle(): string {
+    return `transform: translate(${panX}px, ${panY}px) scale(${zoom});`;
+  }
+
   function polyArea(poly: { x: number; y: number }[]): number {
     let s = 0;
     for (let i = 0; i < poly.length; i++) {
@@ -430,8 +504,58 @@
     return Math.abs(s) / 2;
   }
 
+  function zoomAt(factor: number, cx: number, cy: number) {
+    const next = Math.min(6, Math.max(0.7, zoom * factor));
+    const k = next / zoom;
+    panX = cx - (cx - panX) * k;
+    panY = cy - (cy - panY) * k;
+    zoom = next;
+  }
+
+  function zoomBy(factor: number) {
+    const el = document.querySelector(".plan-wrap");
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    zoomAt(factor, r.width / 2, r.height / 2);
+  }
+
+  function resetView() {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+  }
+
+  function capture(e: PointerEvent) {
+    try {
+      (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+    } catch {
+      /* указатель уже отпущен */
+    }
+  }
+
   async function onPlanPointerDown(e: PointerEvent) {
     if (step !== 3 || !project) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (activePointers.size === 2) {
+      dragMode = null;
+      dragInfo = null;
+      const pts = [...activePointers.values()];
+      const a = pts[0]!;
+      const b = pts[1]!;
+      const el = e.currentTarget as SVGSVGElement;
+      const r = el.getBoundingClientRect();
+      gesture = {
+        kind: "pinch",
+        dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+        zoom0: zoom,
+        panX0: panX,
+        panY0: panY,
+        cx: (a.x + b.x) / 2 - r.left,
+        cy: (a.y + b.y) / 2 - r.top,
+      };
+      return;
+    }
+    if (activePointers.size > 2) return;
     const pt = toImg(e);
     if (!pt) return;
     if (tool === "contour" || tool === "path") {
@@ -443,14 +567,47 @@
     if (hit) {
       selectedId = hit.id;
       remember();
-      dragging = true;
-      (e.currentTarget as SVGSVGElement).setPointerCapture(e.pointerId);
+      dragMode = "plant";
+      capture(e);
       e.preventDefault();
       return;
     }
     if (tool === "select") {
+      const sel = selected;
+      if (sel && (sel.kind === "contour" || sel.kind === "path") && sel.polygonPx) {
+        const pts = sel.kind === "contour" ? sel.polygonPx : (sel.linePx ?? []);
+        const tol = Math.max(22, (gridRaster?.width ?? 1640) * 0.016);
+        for (let i = 0; i < pts.length; i++) {
+          const q = pts[i]!;
+          if (Math.hypot(q.x - pt.x, q.y - pt.y) <= tol) {
+            dragMode = "vertex";
+            dragVertex = i;
+            remember();
+            capture(e);
+            e.preventDefault();
+            return;
+          }
+        }
+      }
       const shape = hitShape(pt.x, pt.y);
+      if (shape && shape.polygonPx) {
+        selectedId = shape.id;
+        dragMode = "shape";
+        dragInfo = {
+          start: pt,
+          polygonPx: shape.polygonPx.map((q) => ({ ...q })),
+          linePx: shape.linePx?.map((q) => ({ ...q })),
+          cx: shape.cxPx,
+          cy: shape.cyPx,
+        };
+        remember();
+        capture(e);
+        e.preventDefault();
+        return;
+      }
       selectedId = shape ? shape.id : null;
+      // касание пустого места: одним пальцем двигаем план
+      gesture = { kind: "pan", x0: e.clientX, y0: e.clientY, panX0: panX, panY0: panY, moved: false };
       return;
     }
     if (tool === "circle" && mpp > 0) {
@@ -475,36 +632,166 @@
   }
 
   function onPlanPointerMove(e: PointerEvent) {
-    if (!dragging || !selectedId || !project) return;
+    if (activePointers.has(e.pointerId)) activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (gesture?.kind === "pinch") {
+      if (activePointers.size < 2) return;
+      const pts = [...activePointers.values()];
+      const a = pts[0]!;
+      const b = pts[1]!;
+      const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const el = e.currentTarget as SVGSVGElement;
+      const r = el.getBoundingClientRect();
+      const next = Math.min(6, Math.max(0.7, gesture.zoom0 * (dist / gesture.dist)));
+      const k = next / gesture.zoom0;
+      const mx = (a.x + b.x) / 2 - r.left - gesture.cx;
+      const my = (a.y + b.y) / 2 - r.top - gesture.cy;
+      panX = gesture.cx - (gesture.cx - gesture.panX0) * k + mx;
+      panY = gesture.cy - (gesture.cy - gesture.panY0) * k + my;
+      zoom = next;
+      return;
+    }
+    if (gesture?.kind === "pan") {
+      const dx = e.clientX - gesture.x0;
+      const dy = e.clientY - gesture.y0;
+      if (Math.abs(dx) + Math.abs(dy) > 8) gesture.moved = true;
+      if (gesture.moved) {
+        panX = gesture.panX0 + dx;
+        panY = gesture.panY0 + dy;
+      }
+      return;
+    }
+    if (!dragMode || !selectedId || !project) return;
     const pt = toImg(e);
     if (!pt) return;
     const g = origin;
-    const j = project.objects ?? [];
-    const idx = j.findIndex((o) => o.id === selectedId);
-    if (idx < 0) return;
-    const cur = j[idx]!;
-    project.objects = j.map((o, i) =>
-      i === idx
-        ? {
-            ...cur,
-            cxPx: pt.x,
-            cyPx: pt.y,
-            cxM: (pt.x - g.x) * mpp,
-            cyM: (pt.y - g.y) * mpp,
-            manual: true,
-          }
-        : o,
-    );
+    const cur = objects.find((o) => o.id === selectedId);
+    if (!cur) return;
+    if (dragMode === "plant") {
+      project.objects = objects.map((o) =>
+        o.id === cur.id
+          ? {
+              ...cur,
+              cxPx: pt.x,
+              cyPx: pt.y,
+              cxM: (pt.x - g.x) * mpp,
+              cyM: (pt.y - g.y) * mpp,
+              manual: true,
+            }
+          : o,
+      );
+      return;
+    }
+    if (dragMode === "shape" && dragInfo) {
+      const dx = pt.x - dragInfo.start.x;
+      const dy = pt.y - dragInfo.start.y;
+      const poly = dragInfo.polygonPx.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+      const line = dragInfo.linePx?.map((q) => ({ x: q.x + dx, y: q.y + dy }));
+      const cx = dragInfo.cx + dx;
+      const cy = dragInfo.cy + dy;
+      project.objects = objects.map((o) =>
+        o.id === cur.id
+          ? {
+              ...cur,
+              cxPx: cx,
+              cyPx: cy,
+              cxM: (cx - g.x) * mpp,
+              cyM: (cy - g.y) * mpp,
+              polygonPx: poly,
+              polygonM: poly.map((q) => ({ x: (q.x - g.x) * mpp, y: (q.y - g.y) * mpp })),
+              linePx: line,
+              manual: true,
+            }
+          : o,
+      );
+      return;
+    }
+    if (dragMode === "vertex" && dragVertex >= 0) {
+      if (cur.kind === "contour" && cur.polygonPx) {
+        const poly = cur.polygonPx.map((q, i) => (i === dragVertex ? pt : q));
+        let sx = 0;
+        let sy = 0;
+        for (const q of poly) {
+          sx += q.x;
+          sy += q.y;
+        }
+        const cx = sx / poly.length;
+        const cy = sy / poly.length;
+        project.objects = objects.map((o) =>
+          o.id === cur.id
+            ? {
+                ...cur,
+                cxPx: cx,
+                cyPx: cy,
+                cxM: (cx - g.x) * mpp,
+                cyM: (cy - g.y) * mpp,
+                polygonPx: poly,
+                polygonM: poly.map((q) => ({ x: (q.x - g.x) * mpp, y: (q.y - g.y) * mpp })),
+                areaM2: polyArea(poly) * mpp * mpp,
+                manual: true,
+              }
+            : o,
+        );
+      } else if (cur.kind === "path" && cur.linePx) {
+        const line = cur.linePx.map((q, i) => (i === dragVertex ? pt : q));
+        const wPx = cur.widthPx ?? 0.8 / Math.max(0.0001, mpp);
+        const poly = ribbon(line, wPx);
+        let len = 0;
+        for (let i = 1; i < line.length; i++) {
+          len += Math.hypot(line[i]!.x - line[i - 1]!.x, line[i]!.y - line[i - 1]!.y);
+        }
+        let sx = 0;
+        let sy = 0;
+        for (const q of line) {
+          sx += q.x;
+          sy += q.y;
+        }
+        const cx = sx / line.length;
+        const cy = sy / line.length;
+        project.objects = objects.map((o) =>
+          o.id === cur.id
+            ? {
+                ...cur,
+                cxPx: cx,
+                cyPx: cy,
+                cxM: (cx - g.x) * mpp,
+                cyM: (cy - g.y) * mpp,
+                polygonPx: poly,
+                polygonM: poly.map((q) => ({ x: (q.x - g.x) * mpp, y: (q.y - g.y) * mpp })),
+                linePx: line,
+                lineM: line.map((q) => ({ x: (q.x - g.x) * mpp, y: (q.y - g.y) * mpp })),
+                areaM2: len * mpp * (cur.widthM ?? wPx * mpp),
+                manual: true,
+              }
+            : o,
+        );
+      }
+    }
   }
 
   async function onPlanPointerUp(e: PointerEvent) {
-    if (!dragging) return;
-    dragging = false;
+    activePointers.delete(e.pointerId);
     try {
       (e.currentTarget as SVGSVGElement).releasePointerCapture(e.pointerId);
     } catch {
       /* уже отпущено */
     }
+    if (gesture?.kind === "pinch") {
+      if (activePointers.size < 2) gesture = null;
+      dragMode = null;
+      dragInfo = null;
+      dragVertex = -1;
+      return;
+    }
+    if (gesture?.kind === "pan") {
+      const moved = gesture.moved;
+      gesture = null;
+      if (!moved) selectedId = null;
+      return;
+    }
+    if (!dragMode) return;
+    dragMode = null;
+    dragInfo = null;
+    dragVertex = -1;
     if (project?.objects) await saveCurrent({ objects: project.objects });
   }
 
@@ -640,6 +927,63 @@
     selectedId = null;
   }
 
+  async function unlinkSelected() {
+    if (!selected || !project || selected.kind !== "plant" || !selected.innerDiameterPx) return;
+    remember();
+    const inner: PlanObject = {
+      ...selected,
+      id: crypto.randomUUID(),
+      diameterPx: selected.innerDiameterPx,
+      diameterM: selected.innerDiameterM ?? selected.diameterM,
+      innerDiameterPx: undefined,
+      innerDiameterM: undefined,
+      manual: true,
+      confidence: 1,
+    };
+    const outer: PlanObject = {
+      ...selected,
+      innerDiameterPx: undefined,
+      innerDiameterM: undefined,
+      manual: true,
+    };
+    await saveCurrent({ objects: [...objects.map((o) => (o.id === selected.id ? outer : o)), inner] });
+    toast("Связь разорвана: два растения");
+  }
+
+  async function linkNearest() {
+    if (!selected || !project || selected.kind !== "plant") return;
+    const s = selected;
+    let best: PlanObject | null = null;
+    let bd = Infinity;
+    for (const o of objects) {
+      if (o.id === s.id || o.kind !== "plant") continue;
+      const d = Math.hypot(o.cxPx - s.cxPx, o.cyPx - s.cyPx);
+      if (d <= Math.max(s.diameterPx, o.diameterPx) * 0.45 && d < bd) {
+        bd = d;
+        best = o;
+      }
+    }
+    if (!best) {
+      toast("Рядом нет подходящего кольца");
+      return;
+    }
+    remember();
+    const big = s.diameterPx >= best.diameterPx ? s : best;
+    const small = big.id === s.id ? best : s;
+    const merged: PlanObject = {
+      ...big,
+      innerDiameterPx: small.diameterPx,
+      innerDiameterM: small.diameterM,
+      manual: true,
+      confidence: 1,
+    };
+    await saveCurrent({
+      objects: objects.filter((o) => o.id !== small.id).map((o) => (o.id === big.id ? merged : o)),
+    });
+    selectedId = big.id;
+    toast("Связано: одно растение с двумя возрастами");
+  }
+
   function setTool(next: "select" | "circle" | "contour" | "path") {
     tool = next;
     draft = [];
@@ -688,9 +1032,17 @@
     <button class="icon-btn" aria-label="Инструкция">?</button>
   </header>
 
-  <div class="progress" aria-hidden="true">
+  <div class="progress">
     {#each Array(7) as _, i}
-      <span class={i < step ? "on" : ""}></span>
+      {#if project && i + 1 <= step && i + 1 !== step}
+        <button
+          class={i < step ? "seg on" : "seg"}
+          aria-label={`Перейти на шаг ${i + 1}`}
+          onclick={() => go(`#/plan/${id}/step/${i + 1}`)}
+        ></button>
+      {:else}
+        <span class={i < step ? "on" : ""}></span>
+      {/if}
     {/each}
   </div>
 
@@ -888,13 +1240,7 @@
         <div class="card review">
           <div class="row">
             <strong>Проверьте {Math.min(reviewIdx + 1, pending.length)} из {pending.length}</strong>
-            <span class="muted"
-              >{reviewObj.kind === "plant"
-                ? `круг ${reviewObj.diameterM.toFixed(1).replace(".", ",")} м`
-                : reviewObj.kind === "pond"
-                  ? "пруд"
-                  : `дорожка ${(reviewObj.widthM ?? 0).toFixed(1).replace(".", ",")} м`}</span
-            >
+            <span class="muted">№ {objects.indexOf(reviewObj) + 1} · {sizeLabel(reviewObj)}</span>
           </div>
           <div class="review-actions">
             <button class="btn" onclick={() => confirmObject(reviewObj.id)}>Верно</button>
@@ -942,26 +1288,28 @@
         <div class="card review">
           <div class="row">
             <strong
-              >{selected.kind === "plant"
+              >№ {objects.indexOf(selected) + 1} ·
+              {selected.kind === "plant"
                 ? "Растение"
                 : selected.kind === "pond"
                   ? "Пруд"
                   : selected.kind === "path"
                     ? "Дорожка"
-                    : "Контур"}</strong
+                    : selected.kind === "building"
+                      ? "Здание"
+                      : "Контур"}</strong
             >
-            <span class="muted">
-              {selected.kind === "plant"
-                ? `круг ${selected.diameterM.toFixed(1).replace(".", ",")} м`
-                : selected.kind === "pond" || selected.kind === "contour"
-                  ? `площадь ${(selected.areaM2 ?? 0).toFixed(1).replace(".", ",")} м²`
-                  : `ширина ${(selected.widthM ?? 0).toFixed(1).replace(".", ",")} м`}
-            </span>
+            <span class="muted">{sizeLabel(selected)}</span>
           </div>
           <div class="review-actions">
             {#if selected.kind === "plant"}
               <button class="btn" onclick={() => resizeSelected(0.9)}>− Размер</button>
               <button class="btn" onclick={() => resizeSelected(1.1)}>＋ Размер</button>
+              {#if selected.innerDiameterPx}
+                <button class="btn" onclick={unlinkSelected}>Разорвать связь</button>
+              {:else}
+                <button class="btn" onclick={linkNearest}>Связать с ближайшим</button>
+              {/if}
             {:else if selected.kind === "path" && selected.linePx}
               <button class="btn" onclick={() => resizeWidth(0.9)}>− Ширина</button>
               <button class="btn" onclick={() => resizeWidth(1.1)}>＋ Ширина</button>
@@ -973,11 +1321,12 @@
       {/if}
 
       <div class="plan-wrap">
+        <div class="canvas" style={canvasStyle()}>
         <img src={gridRaster.dataUrl} alt="План с распознанными растениями" />
         <svg
           viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
           role="presentation"
-          class={dragging ? "dragging" : ""}
+          class={dragMode || gesture ? "dragging" : ""}
           onpointerdown={onPlanPointerDown}
           onpointermove={onPlanPointerMove}
           onpointerup={onPlanPointerUp}
@@ -997,10 +1346,20 @@
             {:else if o.polygonPx}
               <polygon
                 points={o.polygonPx.map((pt) => `${pt.x},${pt.y}`).join(" ")}
-                class={`shape ${o.kind === "pond" ? "pond" : o.kind === "contour" ? "contour" : "path"}${o.id === selectedId ? " sel" : ""}`}
+                class={`shape ${o.kind === "pond" ? "pond" : o.kind === "contour" ? "contour" : o.kind === "building" ? "building" : "path"}${o.id === selectedId ? " sel" : ""}`}
               />
             {/if}
           {/each}
+          {#each objects as o, i}
+            <text x={o.cxPx} y={o.cyPx} dominant-baseline="central" text-anchor="middle" class="num-label"
+              >{i + 1}{o.confidence < 0.6 ? "?" : ""}</text
+            >
+          {/each}
+          {#if selected && (selected.kind === "contour" || selected.kind === "path")}
+            {#each (selected.kind === "contour" ? (selected.polygonPx ?? []) : (selected.linePx ?? [])) as q}
+              <circle cx={q.x} cy={q.y} r="9" class="handle-pt" />
+            {/each}
+          {/if}
           {#if draft.length}
             <polyline points={draft.map((q) => `${q.x},${q.y}`).join(" ")} class="draft" />
             {#each draft as q}
@@ -1008,10 +1367,18 @@
             {/each}
           {/if}
         </svg>
+        </div>
+      </div>
+
+      <div class="zoom-row">
+        <button class="tool" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
+        <span class="muted">{Math.round(zoom * 100)}%</span>
+        <button class="tool" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
+        <button class="tool" onclick={resetView}>Весь план</button>
       </div>
 
       <div class="card notice">
-        <span>Оранжевым пунктиром — сомнительные; внутренний круг — возраст «сейчас».</span>
+        <span>Один палец по пустому месту — двигать план, два — увеличить. Оранжевый пунктир и «?» — сомнительные.</span>
         <div class="act">
           <button class="btn small" onclick={rescan} disabled={ringsBusy}>Распознать заново</button>
           {#if history.length}
@@ -1019,6 +1386,31 @@
           {/if}
         </div>
       </div>
+
+      <details class="card how">
+        <summary>Список объектов: {objects.length}</summary>
+        <ol class="obj-list">
+          {#each objects as o, i (o.id)}
+            <li>
+              <button class="obj-link" onclick={() => (selectedId = o.id)}>
+                <span class="obj-num">{i + 1}{o.confidence < 0.6 ? "?" : ""}</span>
+                <span
+                  >{o.kind === "plant"
+                    ? "Растение"
+                    : o.kind === "pond"
+                      ? "Пруд"
+                      : o.kind === "path"
+                        ? "Дорожка"
+                        : o.kind === "building"
+                          ? "Здание"
+                          : "Контур"}</span
+                >
+                <span class="muted">{sizeLabel(o)}</span>
+              </button>
+            </li>
+          {/each}
+        </ol>
+      </details>
     {:else if !(mpp > 0)}
       <div class="card notice">Сначала найдите сетку или задайте масштаб на шаге 2.</div>
     {:else}
@@ -1107,10 +1499,31 @@
   .plan-wrap svg polygon.shape.sel { stroke: #1d4ed8; stroke-width: 3; }
   .plan-wrap svg polyline.draft { fill: none; stroke: #1d4ed8; stroke-width: 2; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
   .plan-wrap svg circle.draft-pt { fill: #1d4ed8; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg polygon.shape.building { fill: rgba(60, 60, 60, 0.1); stroke: #333; }
+  .plan-wrap svg text.num-label {
+    font-size: 44px; font-weight: 700; fill: #1f2937; paint-order: stroke;
+    stroke: #fff; stroke-width: 12px; stroke-linejoin: round; pointer-events: none;
+  }
+  .plan-wrap svg circle.handle-pt { fill: #fff; stroke: #1d4ed8; stroke-width: 3; vector-effect: non-scaling-stroke; }
+  .plan-wrap .canvas { position: relative; transform-origin: 0 0; }
+  .plan-wrap { touch-action: none; }
+  .zoom-row { display: flex; align-items: center; gap: 8px; margin: -4px 0 12px; }
+  .zoom-row .muted { min-width: 46px; text-align: center; }
+  .progress .seg { height: 10px; border: 0; padding: 0; border-radius: 2px; background: var(--line); cursor: pointer; }
+  .progress .seg.on { background: var(--accent); }
+  .progress span { height: 10px; }
   .review { margin-bottom: 12px; display: grid; gap: 10px; }
+  .obj-list { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 4px; max-height: 280px; overflow-y: auto; }
+  .obj-link {
+    display: grid; grid-template-columns: 44px 1fr auto; gap: 8px; align-items: center; width: 100%;
+    min-height: 44px; padding: 0 6px; border: 0; border-radius: 8px; background: transparent;
+    font: inherit; color: var(--ink); text-align: left; cursor: pointer;
+  }
+  .obj-link:active { background: rgba(47, 93, 58, 0.08); }
+  .obj-num { font-weight: 700; }
   .review-actions { display: flex; gap: 8px; }
   .review-actions .btn { flex: 1; min-height: 44px; padding: 0 8px; }
   .btn.danger { color: var(--danger); }
-  .btn.small { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .btn.small { min-height: 44px; padding: 0 14px; font-size: 14px; }
   .card.notice .act { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 </style>
