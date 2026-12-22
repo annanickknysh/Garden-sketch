@@ -25,7 +25,7 @@ export interface GridInfo {
 
 export interface PlanObject {
   id: string;
-  kind: "plant" | "pond" | "path";
+  kind: "plant" | "pond" | "path" | "contour";
   /** центр и диаметр в пикселях снимка */
   cxPx: number;
   cyPx: number;
@@ -43,6 +43,11 @@ export interface PlanObject {
   widthPx?: number;
   widthM?: number;
   areaM2?: number;
+  /** осевая линия дорожки (ручная правка), пиксели и метры */
+  linePx?: { x: number; y: number }[];
+  lineM?: { x: number; y: number }[];
+  /** исправлено вручную: повторное распознавание такое не перезаписывает */
+  manual?: boolean;
   confidence: number;
 }
 

@@ -6,6 +6,7 @@
     detectRings,
     detectWater,
     groupConcentric,
+    ribbon,
   } from "@garden-sketch/core";
   import type { ShapeRegion } from "@garden-sketch/core";
   import { go, saveCurrent, store } from "../lib/state.svelte";
@@ -32,7 +33,8 @@
   let ringsError = $state("");
   let history = $state<PlanObject[][]>([]);
   let reviewIdx = $state(0);
-  let tool = $state<"select" | "circle">("select");
+  let tool = $state<"select" | "circle" | "contour" | "path">("select");
+  let draft = $state<{ x: number; y: number }[]>([]);
   let selectedId = $state<string | null>(null);
   let dragging = $state(false);
   let measuring = $state(false);
@@ -137,33 +139,31 @@
     }
   }
 
-  async function ensureRings() {
-    if (!project || project.objects || ringsBusy) return;
-    if (!project.grid) return;
+  async function collectObjects(): Promise<PlanObject[]> {
+    if (!project || !project.grid) return [];
+    const g = project.grid;
+    const mpp = project.cellMeters / g.cellPx;
+    const objects: PlanObject[] = [];
     const raster = project.rasters.find((r) => r.kind === "plants") ?? project.rasters[0];
-    if (!raster) return;
-    ringsBusy = true;
-    ringsError = "";
-    try {
-      const g = project.grid;
-      const mpp = project.cellMeters / g.cellPx;
+    if (raster) {
       const idata = await rasterPixels(raster.dataUrl);
       const found = detectRings(idata);
       const groups = groupConcentric(found);
-      const objects: PlanObject[] = groups.map((grp) => ({
-        id: crypto.randomUUID(),
-        kind: "plant" as const,
-        cxPx: grp.x,
-        cyPx: grp.y,
-        diameterPx: grp.outer.diameterPx,
-        innerDiameterPx: grp.inner?.diameterPx,
-        cxM: (grp.x - g.offsetX) * mpp,
-        cyM: (grp.y - g.offsetY) * mpp,
-        diameterM: grp.outer.diameterPx * mpp,
-        innerDiameterM: grp.inner ? grp.inner.diameterPx * mpp : undefined,
-        confidence: grp.outer.confidence,
-      }));
-
+      for (const grp of groups) {
+        objects.push({
+          id: crypto.randomUUID(),
+          kind: "plant",
+          cxPx: grp.x,
+          cyPx: grp.y,
+          diameterPx: grp.outer.diameterPx,
+          innerDiameterPx: grp.inner?.diameterPx,
+          cxM: (grp.x - g.offsetX) * mpp,
+          cyM: (grp.y - g.offsetY) * mpp,
+          diameterM: grp.outer.diameterPx * mpp,
+          innerDiameterM: grp.inner ? grp.inner.diameterPx * mpp : undefined,
+          confidence: grp.outer.confidence,
+        });
+      }
       // незамкнутые кольца: контур с просветом и точкой в центре — предложение
       const open = detectOpenRings(idata).filter(
         (o) =>
@@ -186,38 +186,84 @@
           confidence: o.confidence,
         });
       }
+    }
 
-      const other = project.rasters.find((r) => r.kind === "other");
-      if (other) {
-        const odata = await rasterPixels(other.dataUrl);
-        const shapeObj = (s: ShapeRegion, kind: "pond" | "path"): PlanObject => ({
-          id: crypto.randomUUID(),
-          kind,
-          cxPx: s.centroid.x,
-          cyPx: s.centroid.y,
-          diameterPx: 0,
-          cxM: (s.centroid.x - g.offsetX) * mpp,
-          cyM: (s.centroid.y - g.offsetY) * mpp,
-          diameterM: 0,
-          polygonPx: s.polygon,
-          polygonM: s.polygon.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
-          widthPx: s.widthPx,
-          widthM: s.widthPx * mpp,
-          areaM2: s.areaPx * mpp * mpp,
-          confidence: s.confidence,
-        });
-        for (const s of detectWater(odata)) objects.push(shapeObj(s, "pond"));
-        for (const s of detectPaths(odata)) objects.push(shapeObj(s, "path"));
-      }
+    const other = project.rasters.find((r) => r.kind === "other");
+    if (other) {
+      const odata = await rasterPixels(other.dataUrl);
+      const shapeObj = (s: ShapeRegion, kind: "pond" | "path"): PlanObject => ({
+        id: crypto.randomUUID(),
+        kind,
+        cxPx: s.centroid.x,
+        cyPx: s.centroid.y,
+        diameterPx: 0,
+        cxM: (s.centroid.x - g.offsetX) * mpp,
+        cyM: (s.centroid.y - g.offsetY) * mpp,
+        diameterM: 0,
+        polygonPx: s.polygon,
+        polygonM: s.polygon.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+        widthPx: s.widthPx,
+        widthM: s.widthPx * mpp,
+        areaM2: s.areaPx * mpp * mpp,
+        confidence: s.confidence,
+      });
+      for (const s of detectWater(odata)) objects.push(shapeObj(s, "pond"));
+      for (const s of detectPaths(odata)) objects.push(shapeObj(s, "path"));
+    }
+    return objects;
+  }
 
+  function countToast(list: PlanObject[]) {
+    const nP = list.filter((o) => o.kind === "plant").length;
+    const nW = list.filter((o) => o.kind === "pond").length;
+    const nR = list.filter((o) => o.kind === "path").length;
+    toast(`Растений: ${nP}, прудов: ${nW}, дорожек: ${nR}`);
+  }
+
+  async function ensureRings() {
+    if (!project || project.objects || ringsBusy) return;
+    if (!project.grid) return;
+    ringsBusy = true;
+    ringsError = "";
+    try {
+      const objects = await collectObjects();
       await saveCurrent({ objects });
-      const nP = objects.filter((o) => o.kind === "plant").length;
-      const nW = objects.filter((o) => o.kind === "pond").length;
-      const nR = objects.filter((o) => o.kind === "path").length;
-      toast(`Растений: ${nP}, прудов: ${nW}, дорожек: ${nR}`);
+      countToast(objects);
     } catch (err) {
       console.error(err);
       ringsError = "Не удалось распознать снимок.";
+    } finally {
+      ringsBusy = false;
+    }
+  }
+
+  /** Та же точка и тот же вид (в пределах 0,3 м и 25% размера). */
+  function sameObject(a: PlanObject, b: PlanObject): boolean {
+    if (a.kind !== b.kind) return false;
+    const lim = mpp > 0 ? 0.3 / mpp : 20;
+    if (Math.hypot(a.cxPx - b.cxPx, a.cyPx - b.cyPx) > lim) return false;
+    if (a.kind === "plant") {
+      return Math.abs(a.diameterPx - b.diameterPx) / Math.max(1, b.diameterPx) <= 0.25;
+    }
+    return true;
+  }
+
+  async function rescan() {
+    if (!project || !project.grid || ringsBusy) return;
+    ringsBusy = true;
+    ringsError = "";
+    try {
+      remember();
+      const fresh = await collectObjects();
+      const manual = objects.filter((o) => o.manual);
+      const keep = fresh.filter((f) => !manual.some((m) => sameObject(f, m)));
+      await saveCurrent({ objects: [...manual, ...keep] });
+      toast(`Распознано заново: ${keep.length} · ручных сохранено: ${manual.length}`);
+      selectedId = null;
+      draft = [];
+    } catch (err) {
+      console.error(err);
+      ringsError = "Не удалось распознать снимок заново.";
     } finally {
       ringsBusy = false;
     }
@@ -272,11 +318,13 @@
   const nPlants = $derived(objects.filter((o) => o.kind === "plant").length);
   const nPonds = $derived(objects.filter((o) => o.kind === "pond").length);
   const nPaths = $derived(objects.filter((o) => o.kind === "path").length);
+  const nContours = $derived(objects.filter((o) => o.kind === "contour").length);
   const summary = $derived(
     [
       nPlants ? `Растений: ${nPlants}` : "",
       nPonds ? `прудов: ${nPonds}` : "",
       nPaths ? `дорожек и настилов: ${nPaths}` : "",
+      nContours ? `контуров: ${nContours}` : "",
     ]
       .filter(Boolean)
       .join(" · ") || "Ничего не найдено",
@@ -310,10 +358,43 @@
     return best;
   }
 
+  function pointInPoly(x: number, y: number, poly: { x: number; y: number }[]): boolean {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i]!;
+      const b = poly[j]!;
+      if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+    }
+    return inside;
+  }
+
+  function hitShape(x: number, y: number): PlanObject | null {
+    for (const o of objects) {
+      if (o.kind === "plant" || !o.polygonPx) continue;
+      if (pointInPoly(x, y, o.polygonPx)) return o;
+    }
+    return null;
+  }
+
+  function polyArea(poly: { x: number; y: number }[]): number {
+    let s = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i]!;
+      const b = poly[(i + 1) % poly.length]!;
+      s += a.x * b.y - b.x * a.y;
+    }
+    return Math.abs(s) / 2;
+  }
+
   async function onPlanPointerDown(e: PointerEvent) {
     if (step !== 3 || !project) return;
     const pt = toImg(e);
     if (!pt) return;
+    if (tool === "contour" || tool === "path") {
+      draft = [...draft, pt];
+      selectedId = null;
+      return;
+    }
     const hit = hitObject(pt.x, pt.y);
     if (hit) {
       selectedId = hit.id;
@@ -323,28 +404,30 @@
       e.preventDefault();
       return;
     }
+    if (tool === "select") {
+      const shape = hitShape(pt.x, pt.y);
+      selectedId = shape ? shape.id : null;
+      return;
+    }
     if (tool === "circle" && mpp > 0) {
       remember();
-      // ручное растение: куст 1,2 м по умолчанию
-      const dPx = 1.2 / mpp;
       const g = project.grid!;
       const o: PlanObject = {
         id: crypto.randomUUID(),
         kind: "plant",
         cxPx: pt.x,
         cyPx: pt.y,
-        diameterPx: dPx,
+        diameterPx: 1.2 / mpp,
         cxM: (pt.x - g.offsetX) * mpp,
         cyM: (pt.y - g.offsetY) * mpp,
         diameterM: 1.2,
+        manual: true,
         confidence: 1,
       };
       await saveCurrent({ objects: [...objects, o] });
       selectedId = o.id;
       toast("Круг добавлен");
-      return;
     }
-    selectedId = null;
   }
 
   function onPlanPointerMove(e: PointerEvent) {
@@ -364,6 +447,7 @@
             cyPx: pt.y,
             cxM: (pt.x - g.offsetX) * mpp,
             cyM: (pt.y - g.offsetY) * mpp,
+            manual: true,
           }
         : o,
     );
@@ -387,9 +471,122 @@
     const dPx = d / Math.max(0.0001, mpp);
     await saveCurrent({
       objects: objects.map((o) =>
-        o.id === selected.id ? { ...o, diameterPx: dPx, diameterM: d } : o,
+        o.id === selected.id ? { ...o, diameterPx: dPx, diameterM: d, manual: true } : o,
       ),
     });
+  }
+
+  async function resizeWidth(factor: number) {
+    if (!selected || !project || !project.grid || !selected.linePx) return;
+    remember();
+    const g = project.grid;
+    const wM = Math.max(0.2, (selected.widthM ?? 0.8) * factor);
+    const wPx = wM / mpp;
+    const poly = ribbon(selected.linePx, wPx);
+    let len = 0;
+    for (let i = 1; i < selected.linePx.length; i++) {
+      len += Math.hypot(
+        selected.linePx[i]!.x - selected.linePx[i - 1]!.x,
+        selected.linePx[i]!.y - selected.linePx[i - 1]!.y,
+      );
+    }
+    await saveCurrent({
+      objects: objects.map((o) =>
+        o.id === selected.id
+          ? {
+              ...o,
+              widthPx: wPx,
+              widthM: wM,
+              polygonPx: poly,
+              polygonM: poly.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+              areaM2: len * mpp * wM,
+              manual: true,
+            }
+          : o,
+      ),
+    });
+  }
+
+  async function finishDraft() {
+    if (!project || !project.grid || draft.length < 2 || mpp <= 0) return;
+    const g = project.grid;
+    if (tool === "contour") {
+      if (draft.length < 3) {
+        toast("Контуру нужно хотя бы 3 точки");
+        return;
+      }
+      remember();
+      const poly = [...draft];
+      let sx = 0;
+      let sy = 0;
+      for (const q of poly) {
+        sx += q.x;
+        sy += q.y;
+      }
+      const cx = sx / poly.length;
+      const cy = sy / poly.length;
+      const o: PlanObject = {
+        id: crypto.randomUUID(),
+        kind: "contour",
+        cxPx: cx,
+        cyPx: cy,
+        diameterPx: 0,
+        cxM: (cx - g.offsetX) * mpp,
+        cyM: (cy - g.offsetY) * mpp,
+        diameterM: 0,
+        polygonPx: poly,
+        polygonM: poly.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+        areaM2: polyArea(poly) * mpp * mpp,
+        manual: true,
+        confidence: 1,
+      };
+      await saveCurrent({ objects: [...objects, o] });
+      selectedId = o.id;
+      draft = [];
+      toast("Контур добавлен");
+      return;
+    }
+    // дорожка: точки + ширина 0,8 м
+    remember();
+    const widthM = 0.8;
+    const widthPx = widthM / mpp;
+    const line = [...draft];
+    const poly = ribbon(line, widthPx);
+    let len = 0;
+    for (let i = 1; i < line.length; i++) {
+      len += Math.hypot(line[i]!.x - line[i - 1]!.x, line[i]!.y - line[i - 1]!.y);
+    }
+    let sx = 0;
+    let sy = 0;
+    for (const q of line) {
+      sx += q.x;
+      sy += q.y;
+    }
+    const cx = sx / line.length;
+    const cy = sy / line.length;
+    const o: PlanObject = {
+      id: crypto.randomUUID(),
+      kind: "path",
+      cxPx: cx,
+      cyPx: cy,
+      diameterPx: 0,
+      cxM: (cx - g.offsetX) * mpp,
+      cyM: (cy - g.offsetY) * mpp,
+      diameterM: 0,
+      polygonPx: poly,
+      polygonM: poly.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+      linePx: line,
+      lineM: line.map((pt) => ({ x: (pt.x - g.offsetX) * mpp, y: (pt.y - g.offsetY) * mpp })),
+      widthPx,
+      widthM,
+      areaM2: len * mpp * widthM,
+      manual: true,
+      confidence: 1,
+    };
+    await saveCurrent({ objects: [...objects, o] });
+    selectedId = o.id;
+    draft = [];
+    toast("Дорожка добавлена");
   }
 
   async function deleteSelected() {
@@ -399,13 +596,20 @@
     selectedId = null;
   }
 
+  function setTool(next: "select" | "circle" | "contour" | "path") {
+    tool = next;
+    draft = [];
+  }
+
   function remember() {
     history = [...history.slice(-29), JSON.parse(JSON.stringify(objects)) as PlanObject[]];
   }
 
   async function confirmObject(id: string) {
     remember();
-    await saveCurrent({ objects: objects.map((o) => (o.id === id ? { ...o, confidence: 1 } : o)) });
+    await saveCurrent({
+      objects: objects.map((o) => (o.id === id ? { ...o, confidence: 1, manual: true } : o)),
+    });
   }
 
   async function deleteObject(id: string) {
@@ -600,21 +804,55 @@
       {/if}
 
       <div class="tools" role="toolbar" aria-label="Инструменты">
-        <button class={tool === "select" ? "tool active" : "tool"} onclick={() => (tool = "select")}>Выбрать</button>
-        <button class={tool === "circle" ? "tool active" : "tool"} onclick={() => (tool = "circle")}>＋ Круг</button>
+        <button class={tool === "select" ? "tool active" : "tool"} onclick={() => setTool("select")}>Выбрать</button>
+        <button class={tool === "circle" ? "tool active" : "tool"} onclick={() => setTool("circle")}>＋ Круг</button>
+        <button class={tool === "contour" ? "tool active" : "tool"} onclick={() => setTool("contour")}>Контур</button>
+        <button class={tool === "path" ? "tool active" : "tool"} onclick={() => setTool("path")}>Дорожка</button>
         {#if tool === "circle"}
           <span class="muted hint">Коснись плана — добавится круг 1,2 м</span>
+        {:else if tool === "contour"}
+          <span class="muted hint">Коснись плана в углах контура, затем «Готово»</span>
+        {:else if tool === "path"}
+          <span class="muted hint">Коснись плана по оси дорожки, затем «Готово»</span>
         {/if}
       </div>
+
+      {#if draft.length}
+        <div class="card review">
+          <div class="row">
+            <strong>{tool === "contour" ? "Контур" : "Дорожка"}</strong>
+            <span class="muted">точек: {draft.length}</span>
+          </div>
+          <div class="review-actions">
+            <button
+              class="btn"
+              onclick={finishDraft}
+              disabled={tool === "contour" ? draft.length < 3 : draft.length < 2}
+            >
+              Готово
+            </button>
+            <button class="btn" onclick={() => (draft = draft.slice(0, -1))}>Убрать точку</button>
+            <button class="btn" onclick={() => (draft = [])}>Сбросить</button>
+          </div>
+        </div>
+      {/if}
 
       {#if selected}
         <div class="card review">
           <div class="row">
-            <strong>{selected.kind === "plant" ? "Растение" : selected.kind === "pond" ? "Пруд" : "Дорожка"}</strong>
+            <strong
+              >{selected.kind === "plant"
+                ? "Растение"
+                : selected.kind === "pond"
+                  ? "Пруд"
+                  : selected.kind === "path"
+                    ? "Дорожка"
+                    : "Контур"}</strong
+            >
             <span class="muted">
               {selected.kind === "plant"
                 ? `круг ${selected.diameterM.toFixed(1).replace(".", ",")} м`
-                : selected.kind === "pond"
+                : selected.kind === "pond" || selected.kind === "contour"
                   ? `площадь ${(selected.areaM2 ?? 0).toFixed(1).replace(".", ",")} м²`
                   : `ширина ${(selected.widthM ?? 0).toFixed(1).replace(".", ",")} м`}
             </span>
@@ -623,6 +861,9 @@
             {#if selected.kind === "plant"}
               <button class="btn" onclick={() => resizeSelected(0.9)}>− Размер</button>
               <button class="btn" onclick={() => resizeSelected(1.1)}>＋ Размер</button>
+            {:else if selected.kind === "path" && selected.linePx}
+              <button class="btn" onclick={() => resizeWidth(0.9)}>− Ширина</button>
+              <button class="btn" onclick={() => resizeWidth(1.1)}>＋ Ширина</button>
             {/if}
             <button class="btn danger" onclick={deleteSelected}>Удалить</button>
             <button class="btn" onclick={() => (selectedId = null)}>Готово</button>
@@ -655,18 +896,27 @@
             {:else if o.polygonPx}
               <polygon
                 points={o.polygonPx.map((pt) => `${pt.x},${pt.y}`).join(" ")}
-                class={o.kind === "pond" ? "shape pond" : "shape path"}
+                class={`shape ${o.kind === "pond" ? "pond" : o.kind === "contour" ? "contour" : "path"}${o.id === selectedId ? " sel" : ""}`}
               />
             {/if}
           {/each}
+          {#if draft.length}
+            <polyline points={draft.map((q) => `${q.x},${q.y}`).join(" ")} class="draft" />
+            {#each draft as q}
+              <circle cx={q.x} cy={q.y} r="9" class="draft-pt" />
+            {/each}
+          {/if}
         </svg>
       </div>
 
-      <div class="card notice row">
+      <div class="card notice">
         <span>Оранжевым пунктиром — сомнительные; внутренний круг — возраст «сейчас».</span>
-        {#if history.length}
-          <button class="btn small" onclick={undoObjects}>Отменить</button>
-        {/if}
+        <div class="act">
+          <button class="btn small" onclick={rescan} disabled={ringsBusy}>Распознать заново</button>
+          {#if history.length}
+            <button class="btn small" onclick={undoObjects}>Отменить</button>
+          {/if}
+        </div>
       </div>
     {:else if !project.grid}
       <div class="card notice">Сначала найдите сетку на шаге 2.</div>
@@ -740,16 +990,21 @@
   .plan-wrap svg circle.obj.inner { stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
   .plan-wrap svg circle.obj.sel { stroke: #1d4ed8; fill: rgba(29, 78, 216, 0.15); stroke-width: 3; }
   .plan-wrap svg.dragging { touch-action: none; }
-  .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
-  .tool { min-height: 44px; padding: 0 14px; border-radius: 22px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-weight: 600; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
+  .tool { min-height: 44px; padding: 0 11px; border-radius: 22px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-size: 14px; font-weight: 600; }
   .tool.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  .tools .hint { font-size: 13px; }
+  .tools .hint { flex-basis: 100%; font-size: 13px; }
   .plan-wrap svg polygon.shape { stroke-width: 2; vector-effect: non-scaling-stroke; }
   .plan-wrap svg polygon.shape.pond { fill: rgba(70, 140, 200, 0.2); stroke: #2b6fa0; }
   .plan-wrap svg polygon.shape.path { fill: rgba(178, 106, 31, 0.12); stroke: #b26a1f; }
+  .plan-wrap svg polygon.shape.contour { fill: rgba(47, 93, 58, 0.1); stroke: #2f5d3a; stroke-dasharray: 5 3; }
+  .plan-wrap svg polygon.shape.sel { stroke: #1d4ed8; stroke-width: 3; }
+  .plan-wrap svg polyline.draft { fill: none; stroke: #1d4ed8; stroke-width: 2; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg circle.draft-pt { fill: #1d4ed8; stroke: #fff; stroke-width: 1; vector-effect: non-scaling-stroke; }
   .review { margin-bottom: 12px; display: grid; gap: 10px; }
   .review-actions { display: flex; gap: 8px; }
   .review-actions .btn { flex: 1; min-height: 44px; padding: 0 8px; }
   .btn.danger { color: var(--danger); }
   .btn.small { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .card.notice .act { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 </style>
