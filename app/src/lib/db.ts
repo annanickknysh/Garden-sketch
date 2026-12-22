@@ -1,0 +1,87 @@
+/**
+ * Хранилище на IndexedDB: проекты (планы) и их снимки.
+ * Без внешних зависимостей.
+ */
+
+export interface Raster {
+  kind: "plants" | "other";
+  /** dataURL снимка */
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  /** последний открытый шаг, 1…7 */
+  step: number;
+  rasters: Raster[];
+  /** размер клетки сетки в метрах */
+  cellMeters: number;
+  /** поворот севера, градусы; 0 — вверху */
+  northDeg: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const DB_NAME = "garden-sketch";
+const DB_VERSION = 1;
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+function openDb(): Promise<IDBDatabase> {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("projects")) {
+        db.createObjectStore("projects", { keyPath: "id" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbPromise;
+}
+
+function request<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function allProjects(): Promise<Project[]> {
+  const db = await openDb();
+  const list = await request(db.transaction("projects").objectStore("projects").getAll());
+  return (list as Project[]).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export async function getProject(id: string): Promise<Project | undefined> {
+  const db = await openDb();
+  return (await request(db.transaction("projects").objectStore("projects").get(id))) as
+    | Project
+    | undefined;
+}
+
+export async function putProject(project: Project): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("projects", "readwrite");
+  // Копия через JSON, чтобы не протащить реактивные прокси Svelte в structured clone.
+  tx.objectStore("projects").put(JSON.parse(JSON.stringify(project)));
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("projects", "readwrite");
+  tx.objectStore("projects").delete(id);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
