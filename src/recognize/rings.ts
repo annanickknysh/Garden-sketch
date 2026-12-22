@@ -1,0 +1,262 @@
+import type { ImageLike } from "../grid/detect.js";
+
+/**
+ * Распознавание растений на снимке плана: зелёные кольца.
+ *
+ * Идея из архитектуры: растение — замкнутая область внутри контура.
+ * Поэтому ищем не «зелёные компоненты» (касающиеся круги сливаются), а
+ * светлые области, со всех сторон окружённые зелёной линией. Внутренность
+ * каждого кольца изолирована, даже если кольца касаются друг друга.
+ *
+ * Шаги: маска зелёного → морфологическое закрытие (заделать просветы
+ * линии) → связные области фона → отбор замкнутых (не касающихся края)
+ * круглых областей → измерение внутреннего и внешнего радиуса по лучам,
+ * диаметр берётся по середине линии.
+ */
+
+export interface Ring {
+  /** центр, пиксели снимка */
+  x: number;
+  y: number;
+  /** диаметр по середине линии, пиксели */
+  diameterPx: number;
+  /** 0…1 */
+  confidence: number;
+}
+
+export interface RingOptions {
+  /** радиус морфологического закрытия, пиксели (по умолчанию 2) */
+  closeRadius?: number;
+  minDiameterPx?: number;
+  maxDiameterPx?: number;
+  minFill?: number;
+  minAspect?: number;
+  /** максимальное относительное отклонение радиуса по лучам */
+  maxRadiusSpread?: number;
+}
+
+const DEFAULTS: Required<RingOptions> = {
+  closeRadius: 2,
+  minDiameterPx: 10,
+  maxDiameterPx: 400,
+  minFill: 0.55,
+  minAspect: 0.75,
+  maxRadiusSpread: 0.08,
+};
+
+function isGreen(r: number, g: number, b: number): boolean {
+  return g > r + 20 && g > b + 15 && g < 220;
+}
+
+/** Зелёная маска. */
+export function greenMask(img: ImageLike): Uint8Array {
+  const { width: w, height: h, data } = img;
+  const m = new Uint8Array(w * h);
+  for (let y = 0, p = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, p++, i += 4) {
+      if (isGreen(data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0)) m[p] = 1;
+    }
+  }
+  return m;
+}
+
+/** Квадратное морфологическое размытие (максимум) радиуса r. */
+function dilateSquare(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  if (r <= 0) return mask.slice();
+  const tmp = new Uint8Array(w * h);
+  const out = new Uint8Array(w * h);
+  // по строкам
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    let count = 0;
+    for (let x = 0; x < Math.min(w, r + 1); x++) count += mask[row + x]!;
+    for (let x = 0; x < w; x++) {
+      tmp[row + x] = count > 0 ? 1 : 0;
+      const add = x + r + 1;
+      const rem = x - r;
+      if (add < w) count += mask[row + add]!;
+      if (rem >= 0) count -= mask[row + rem]!;
+    }
+  }
+  // по столбцам
+  for (let x = 0; x < w; x++) {
+    let count = 0;
+    for (let y = 0; y < Math.min(h, r + 1); y++) count += tmp[y * w + x]!;
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = count > 0 ? 1 : 0;
+      const add = y + r + 1;
+      const rem = y - r;
+      if (add < h) count += tmp[add * w + x]!;
+      if (rem >= 0) count -= tmp[rem * w + x]!;
+    }
+  }
+  return out;
+}
+
+/** Квадратная эрозия (минимум) радиуса r. */
+function erodeSquare(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  if (r <= 0) return mask.slice();
+  const inv = new Uint8Array(w * h);
+  for (let i = 0; i < inv.length; i++) inv[i] = mask[i] ? 0 : 1;
+  const d = dilateSquare(inv, w, h, r);
+  for (let i = 0; i < d.length; i++) d[i] = d[i] ? 0 : 1;
+  return d;
+}
+
+/** Закрытие: дилатация + эрозия (заделывает узкие просветы линии). */
+export function closeMask(mask: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  if (r <= 0) return mask;
+  return erodeSquare(dilateSquare(mask, w, h, r), w, h, r);
+}
+
+interface Component {
+  label: number;
+  area: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  sx: number;
+  sy: number;
+}
+
+/** Связные области фона (4-связность) и всё, что нужно для отбора. */
+function components(bg: Uint8Array, w: number, h: number): { comps: Component[]; border: Set<number> } {
+  const seen = new Int32Array(w * h); // 0 — не посещали, иначе номер области
+  const comps: Component[] = [];
+  const border = new Set<number>();
+  const stack = new Int32Array(w * h);
+  let nextLabel = 0;
+  for (let start = 0; start < w * h; start++) {
+    if (!bg[start] || seen[start]) continue;
+    nextLabel++;
+    const label = nextLabel;
+    const c: Component = {
+      label,
+      area: 0,
+      minX: w,
+      maxX: -1,
+      minY: h,
+      maxY: -1,
+      sx: 0,
+      sy: 0,
+    };
+    let top = 0;
+    stack[top++] = start;
+    seen[start] = label;
+    while (top > 0) {
+      const p = stack[--top]!;
+      const y = Math.floor(p / w);
+      const x = p - y * w;
+      c.area++;
+      c.sx += x;
+      c.sy += y;
+      if (x < c.minX) c.minX = x;
+      if (x > c.maxX) c.maxX = x;
+      if (y < c.minY) c.minY = y;
+      if (y > c.maxY) c.maxY = y;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) border.add(label);
+      if (x > 0) {
+        const q = p - 1;
+        if (bg[q] && !seen[q]) {
+          seen[q] = label;
+          stack[top++] = q;
+        }
+      }
+      if (x < w - 1) {
+        const q = p + 1;
+        if (bg[q] && !seen[q]) {
+          seen[q] = label;
+          stack[top++] = q;
+        }
+      }
+      if (y > 0) {
+        const q = p - w;
+        if (bg[q] && !seen[q]) {
+          seen[q] = label;
+          stack[top++] = q;
+        }
+      }
+      if (y < h - 1) {
+        const q = p + w;
+        if (bg[q] && !seen[q]) {
+          seen[q] = label;
+          stack[top++] = q;
+        }
+      }
+    }
+    comps.push(c);
+  }
+  return { comps, border };
+}
+
+/** Поиск зелёных колец на снимке. */
+export function detectRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
+  const cfg = { ...DEFAULTS, ...opts };
+  const { width: w, height: h } = img;
+  const mask = closeMask(greenMask(img), w, h, cfg.closeRadius);
+  const bg = new Uint8Array(w * h);
+  for (let i = 0; i < bg.length; i++) bg[i] = mask[i] ? 0 : 1;
+  const { comps, border } = components(bg, w, h);
+
+  const rings: Ring[] = [];
+
+  for (const c of comps) {
+    if (border.has(c.label)) continue;
+    if (c.area < 30) continue;
+    const bw = c.maxX - c.minX + 1;
+    const bh = c.maxY - c.minY + 1;
+    const aspect = Math.min(bw, bh) / Math.max(bw, bh);
+    if (aspect < cfg.minAspect) continue;
+    const fill = c.area / (bw * bh);
+    if (fill < cfg.minFill) continue;
+
+    const cx = c.sx / c.area;
+    const cy = c.sy / c.area;
+
+    // Толщина линии: по 24 лучам от центра находим первую линию и меряем её.
+    const rays = 24;
+    const thicknesses: number[] = [];
+    for (let k = 0; k < rays; k++) {
+      const a = (2 * Math.PI * k) / rays;
+      const dx = Math.cos(a);
+      const dy = Math.sin(a);
+      let t = 1.5;
+      const lim = Math.max(bw, bh) / 2 + 20;
+      while (t < lim) {
+        const x = Math.round(cx + dx * t);
+        const y = Math.round(cy + dy * t);
+        if (x < 0 || y < 0 || x >= w || y >= h) break;
+        if (mask[y * w + x]) break;
+        t++;
+      }
+      // идём сквозь линию до выхода в фон
+      let s = t;
+      while (s < t + 25) {
+        const x = Math.round(cx + dx * s);
+        const y = Math.round(cy + dy * s);
+        if (x < 0 || y < 0 || x >= w || y >= h) break;
+        if (!mask[y * w + x]) break;
+        s++;
+      }
+      const thickness = s - t;
+      if (thickness > 0 && thickness <= 12) thicknesses.push(thickness);
+    }
+    thicknesses.sort((a, b) => a - b);
+    const t = thicknesses.length >= rays / 3 ? thicknesses[Math.floor(thicknesses.length / 2)]! : 2;
+
+    // Диаметр по середине линии: внутренний размер (bbox области) + толщина линии.
+    const diameter = (bw + bh) / 2 + t;
+    if (diameter < cfg.minDiameterPx || diameter > cfg.maxDiameterPx) continue;
+
+    const confidence = Math.max(0, Math.min(1, aspect * Math.min(1, fill / 0.75)));
+    rings.push({ x: cx, y: cy, diameterPx: diameter, confidence });
+  }
+
+  return rings.sort((a, b) => b.diameterPx - a.diameterPx);
+}
+
+/** Диаметр в метрах по масштабу. */
+export function diameterMeters(diameterPx: number, mpp: number): number {
+  return diameterPx * mpp;
+}

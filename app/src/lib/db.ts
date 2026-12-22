@@ -23,6 +23,20 @@ export interface GridInfo {
   confidence: number;
 }
 
+export interface PlanObject {
+  id: string;
+  kind: "plant";
+  /** центр и диаметр в пикселях снимка */
+  cxPx: number;
+  cyPx: number;
+  diameterPx: number;
+  /** центр и диаметр в метрах от левого верхнего угла сетки */
+  cxM: number;
+  cyM: number;
+  diameterM: number;
+  confidence: number;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -35,6 +49,8 @@ export interface Project {
   northDeg: number;
   /** найденная сетка снимка */
   grid?: GridInfo | null;
+  /** распознанные объекты */
+  objects?: PlanObject[] | null;
   createdAt: string;
   updatedAt: string;
 }

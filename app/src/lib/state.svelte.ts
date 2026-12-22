@@ -51,6 +51,7 @@ export async function createProject(name: string): Promise<Project> {
     cellMeters: 2,
     northDeg: 0,
     grid: null,
+    objects: null,
     createdAt: now,
     updatedAt: now,
   };

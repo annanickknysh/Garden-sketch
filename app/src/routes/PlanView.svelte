@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { detectGrid } from "@garden-sketch/core";
+  import { detectGrid, detectRings } from "@garden-sketch/core";
   import { go, saveCurrent, store } from "../lib/state.svelte";
   import { toast } from "../lib/toast.svelte";
 
@@ -19,6 +19,8 @@
   let busy = $state(false);
   let gridBusy = $state(false);
   let gridError = $state("");
+  let ringsBusy = $state(false);
+  let ringsError = $state("");
   let measuring = $state(false);
   let measurePts = $state<{ x: number; y: number }[]>([]);
 
@@ -105,8 +107,53 @@
     }
   }
 
+  async function ensureRings() {
+    if (!project || project.objects || ringsBusy) return;
+    if (!project.grid) return;
+    const raster = project.rasters.find((r) => r.kind === "plants") ?? project.rasters[0];
+    if (!raster) return;
+    ringsBusy = true;
+    ringsError = "";
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = () => reject(new Error("image"));
+        i.src = raster.dataUrl;
+      });
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0);
+      const idata = ctx.getImageData(0, 0, c.width, c.height);
+      const found = detectRings({ width: c.width, height: c.height, data: idata.data });
+      const g = project.grid;
+      const mpp = project.cellMeters / g.cellPx;
+      const objects = found.map((r) => ({
+        id: crypto.randomUUID(),
+        kind: "plant" as const,
+        cxPx: r.x,
+        cyPx: r.y,
+        diameterPx: r.diameterPx,
+        cxM: (r.x - g.offsetX) * mpp,
+        cyM: (r.y - g.offsetY) * mpp,
+        diameterM: r.diameterPx * mpp,
+        confidence: r.confidence,
+      }));
+      await saveCurrent({ objects });
+      toast(`Найдено растений: ${objects.length}`);
+    } catch (err) {
+      console.error(err);
+      ringsError = "Не удалось распознать снимок.";
+    } finally {
+      ringsBusy = false;
+    }
+  }
+
   $effect(() => {
     if (step === 2 && project && !project.grid && !gridBusy) void ensureGrid();
+    if (step === 3 && project && !project.objects && !ringsBusy) void ensureRings();
   });
 
   function measureClick(e: MouseEvent) {
@@ -151,6 +198,7 @@
     if (!project) return false;
     if (step === 1) return Boolean(plants);
     if (step === 2) return Boolean(project.grid);
+    if (step === 3) return Boolean(project.objects && project.objects.length > 0);
     return true;
   });
 </script>
@@ -287,6 +335,44 @@
     {:else}
       <div class="card notice">Нет снимка растений — вернитесь на шаг 1.</div>
     {/if}
+  {:else if step === 3}
+    <p class="lead">{project.name}</p>
+
+    {#if ringsBusy}
+      <div class="card notice">Ищу растения на снимке…</div>
+    {:else if ringsError}
+      <div class="card notice warn">{ringsError}</div>
+    {:else if project.objects && gridRaster}
+      <div class="card status">
+        Найдено растений: {project.objects.length}
+        {#if project.objects.length}
+          · диаметры {Math.min(...project.objects.map((o) => o.diameterM)).toFixed(1).replace(".", ",")}–{Math.max(...project.objects.map((o) => o.diameterM)).toFixed(1).replace(".", ",")} м
+        {/if}
+      </div>
+
+      <div class="plan-wrap">
+        <img src={gridRaster.dataUrl} alt="План с распознанными растениями" />
+        <svg viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`} role="presentation">
+          {#each project.objects as o (o.id)}
+            <circle
+              cx={o.cxPx}
+              cy={o.cyPx}
+              r={o.diameterPx / 2}
+              class={o.confidence < 0.6 ? "obj doubt" : "obj"}
+            />
+          {/each}
+        </svg>
+      </div>
+
+      <div class="card notice">
+        Оранжевым пунктиром — сомнительные. Касающиеся кольца и «круг в круге» разбираются на следующих шагах;
+        ручная правка и здания с дорожками — в следующих частях разработки.
+      </div>
+    {:else if !project.grid}
+      <div class="card notice">Сначала найдите сетку на шаге 2.</div>
+    {:else}
+      <div class="card notice">Нет снимка растений.</div>
+    {/if}
   {:else}
     <div class="card soon">
       <h2>Шаг {step} — впереди</h2>
@@ -349,4 +435,6 @@
   .arrow { font-size: 22px; display: inline-block; color: var(--accent); }
   .north input { width: 130px; }
   .measure-btn { margin-bottom: 10px; }
+  .plan-wrap svg circle.obj { fill: rgba(47, 93, 58, 0.12); stroke: #2f5d3a; stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg circle.obj.doubt { stroke: #b26a1f; stroke-dasharray: 6 4; fill: rgba(178, 106, 31, 0.08); }
 </style>
