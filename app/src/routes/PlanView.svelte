@@ -522,6 +522,10 @@
       return withH;
     });
     if (changed) await saveCurrent({ objects: next });
+    if (step === 4 && !sel4.length) {
+      const first = (project?.objects ?? []).find((o) => !o.heightConfirmed);
+      if (first) await focusSel4(first);
+    }
   }
 
   async function loadNames() {
@@ -634,6 +638,18 @@
         });
         nameList = await allNames();
       }
+    }
+  }
+
+  async function closeSel4() {
+    await commitName();
+    const done = sel4First?.id;
+    const nextOne = objects.find((o) => !o.heightConfirmed && o.id !== done) ?? null;
+    if (nextOne) {
+      await focusSel4(nextOne);
+    } else {
+      sel4 = [];
+      if (unconfirmed === 0) toast("Все высоты подтверждены");
     }
   }
 
@@ -1830,7 +1846,11 @@
     {#if project.objects && gridRaster && project.objects.length}
       <div class="stat-line">
         {project.name} ·
-        {unconfirmed ? `высот не подтверждено: ${unconfirmed}` : "все высоты подтверждены ✓"}
+        {#if unconfirmed}
+          <span class="stat-warn">высот не подтверждено: {unconfirmed}</span>
+        {:else}
+          все высоты подтверждены ✓
+        {/if}
       </div>
 
       <div class="s4-grid">
@@ -1874,15 +1894,17 @@
                   {/if}
                 {/each}
                 {#each objects as o, i (o.id)}
-                  <text
-                    x={o.cxPx}
-                    y={o.cyPx}
-                    dominant-baseline="central"
-                    text-anchor="middle"
-                    class="num-label"
-                    style={`font-size:${labelPx.toFixed(1)}px;stroke-width:${(labelPx * 0.24).toFixed(1)}px`}
-                    >{i + 1}</text
-                  >
+                  {#if sel4.includes(o.id)}
+                    <text
+                      x={o.cxPx}
+                      y={o.cyPx}
+                      dominant-baseline="central"
+                      text-anchor="middle"
+                      class="num-label"
+                      style={`font-size:${labelPx.toFixed(1)}px;stroke-width:${(labelPx * 0.24).toFixed(1)}px`}
+                      >{i + 1}</text
+                    >
+                  {/if}
                 {/each}
               </svg>
             </div>
@@ -1893,6 +1915,12 @@
             </div>
             <span class="zlabel">{Math.round(zoom * 100)}%</span>
           </div>
+          {#if !sel4First}
+            <p class="s4-hint muted">
+              Коснись объекта на плане — откроются тип и высота. Дальше можно идти и с
+              неподтверждёнными.
+            </p>
+          {/if}
         </div>
 
         <div class="s4-side">
@@ -1973,14 +2001,7 @@
                 {#if !sel4First.heightConfirmed}
                   <button class="btn" onclick={confirmHeights}>Высота верна</button>
                 {/if}
-                <button class="btn" onclick={selectSimilar}>Похожие</button>
-                <button
-                  class="btn"
-                  onclick={async () => {
-                    await commitName();
-                    sel4 = [];
-                  }}>Готово</button
-                >
+                <button class="btn" onclick={closeSel4}>Готово</button>
               </div>
             </div>
           {/if}
@@ -2037,7 +2058,14 @@
 </div>
 
 <div class="bottom-bar">
-  <button class="btn primary block" onclick={next} disabled={!canNext}>{step === 7 ? "Готово" : "Дальше"}</button>
+  {#if step === 4}
+    <div class="bar-row">
+      <button class="btn" onclick={selectSimilar} disabled={!sel4.length}>Выбрать похожие</button>
+      <button class="btn primary" onclick={next} disabled={!canNext}>Дальше</button>
+    </div>
+  {:else}
+    <button class="btn primary block" onclick={next} disabled={!canNext}>{step === 7 ? "Готово" : "Дальше"}</button>
+  {/if}
 </div>
 
 <style>
@@ -2145,7 +2173,7 @@
   }
   .review-slot .card { margin-bottom: 0; }
   .card.sheet {
-    position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 40; margin: 0;
+    position: fixed; left: 8px; right: 8px; bottom: 84px; z-index: 40; margin: 0;
     box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18); border: 1px solid var(--line); background: #fff;
   }
   .card.sheet.review { display: grid; gap: 10px; }
@@ -2159,7 +2187,7 @@
   .s4-side { display: contents; }
   .s4-table { display: none; }
   .s4-panel {
-    position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 40; margin: 0; gap: 8px;
+    position: fixed; left: 8px; right: 8px; bottom: 84px; z-index: 40; margin: 0; gap: 8px;
     max-height: 78vh; overflow-y: auto; background: #fff; border: 1px solid var(--line);
     box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
   }
@@ -2185,6 +2213,11 @@
     stroke: #1d4ed8; stroke-width: 3.5; fill-opacity: 0.34;
   }
   .obj-link.cur { background: rgba(47, 93, 58, 0.12); }
+  .stat-warn { color: var(--warn); }
+  .s4-hint { margin: 8px 4px 0; font-size: 13px; }
+  .bar-row { display: flex; gap: 8px; width: 100%; max-width: 528px; }
+  .bar-row .btn { flex: 1; }
+  .bar-row .btn.primary { flex: 1.2; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
   .lg-item { display: inline-flex; align-items: center; gap: 5px; }
   .lg-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
