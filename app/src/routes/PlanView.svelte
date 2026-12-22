@@ -557,7 +557,7 @@
     await tick();
     const sheet = document.querySelector(".s4-panel") as HTMLElement | null;
     const bottom = sheet ? sheet.getBoundingClientRect().top - 8 : undefined;
-    focusOn(o, bottom);
+    focusOn(o, bottom, { spanM: 3.6, maxZoom: 8 });
   }
 
   async function setType(type: ObjectType) {
@@ -641,6 +641,20 @@
     }
   }
 
+  async function focusSelected4() {
+    const o = sel4First;
+    if (!o) return;
+    await tick();
+    const sheet = document.querySelector(".s4-panel") as HTMLElement | null;
+    const bottom = sheet ? sheet.getBoundingClientRect().top - 8 : undefined;
+    focusOn(o, bottom, { spanM: 3.6, maxZoom: 8 });
+  }
+
+  async function continueReview() {
+    const first = objects.find((o) => !o.heightConfirmed) ?? objects[0] ?? null;
+    if (first) await focusSel4(first);
+  }
+
   async function closeSel4() {
     await commitName();
     const done = sel4First?.id;
@@ -654,15 +668,36 @@
   }
 
   async function selectSimilar() {
-    const base = sel4Objs[0];
+    const base = sel4First;
     if (!base) return;
     const t = typeOf(base);
     const s0 = sizePx(base);
-    const ids = objects
-      .filter((o) => typeOf(o) === t && Math.abs(sizePx(o) - s0) / Math.max(s0, 1) <= 0.25)
-      .map((o) => o.id);
-    sel4 = ids;
-    toast(`Похожих на № ${objects.indexOf(base) + 1}: ${ids.length}`);
+    const ids = new Set(
+      objects
+        .filter((o) => typeOf(o) === t && Math.abs(sizePx(o) - s0) / Math.max(s0, 1) <= 0.25)
+        .map((o) => o.id),
+    );
+    ids.add(base.id);
+    // значения базового объекта (тип, высота, подтверждение) переносятся на всех похожих
+    remember();
+    await saveCurrent({
+      objects: objects.map((o) => {
+        if (!ids.has(o.id) || o.id === base.id) return o;
+        const next: PlanObject = {
+          ...o,
+          type: t,
+          heightM: base.heightM,
+          heightConfirmed: base.heightConfirmed,
+        };
+        if (o.kind === "plant" && o.innerDiameterPx) {
+          next.heightNowM = base.heightNowM ?? ratioHeightNow({ ...o, heightM: base.heightM }) ?? undefined;
+          next.heightNowConfirmed = base.heightNowConfirmed;
+        }
+        return next;
+      }),
+    });
+    sel4 = [...ids];
+    toast(`Похожих на № ${objects.indexOf(base) + 1}: ${ids.size} — высота перенесена`);
   }
 
   function toImg(e: PointerEvent): { x: number; y: number } | null {
@@ -1308,7 +1343,7 @@
     anim = requestAnimationFrame(step);
   }
 
-  function focusOn(o: PlanObject, bottomLimit?: number) {
+  function focusOn(o: PlanObject, bottomLimit?: number, opts?: { frac?: number; maxZoom?: number; spanM?: number }) {
     const wrap = document.querySelector(".plan-wrap") as HTMLElement | null;
     if (!wrap || !gridRaster) return;
     const rect = wrap.getBoundingClientRect();
@@ -1319,10 +1354,16 @@
     const b = boxPx(o);
     const bx = (b.x + b.w / 2) * sc;
     const by = (b.y + b.h / 2) * sc;
-    // масштаб: объект занимает не больше ~45 % меньшей стороны видимой части
+    // масштаб: доля меньшей стороны видимой части или фиксированный обзор в метрах
     const visW = Math.min(w, window.innerWidth - 24);
     const visH = Math.min(h, (bottomLimit ?? window.innerHeight - 84) - rect.top);
-    const target = Math.min(10, Math.max(1, (Math.min(visW, visH) * 0.45) / Math.max(4, b.w * sc)));
+    const maxZ = opts?.maxZoom ?? 10;
+    const target = opts?.spanM
+      ? Math.min(
+          maxZ,
+          Math.max(1, (Math.min(gridRaster.width, gridRaster.height) * mpp) / Math.max(opts.spanM, b.w * mpp * 3)),
+        )
+      : Math.min(maxZ, Math.max(1, (Math.min(visW, visH) * (opts?.frac ?? 0.45)) / Math.max(4, b.w * sc)));
     // куда в координатах .plan-wrap должен попасть объект: центр видимой части плана
     const vL = Math.max(rect.left, 0);
     const vR = Math.min(rect.right, window.innerWidth);
@@ -1912,14 +1953,21 @@
               <button class="zbtn" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
               <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
               <button class="zbtn wide" onclick={resetView}>Весь план</button>
+              {#if step === 4 && sel4First}
+                <button class="zbtn wide" aria-label="К выбранному" onclick={focusSelected4}>⌖ К нему</button>
+              {/if}
             </div>
             <span class="zlabel">{Math.round(zoom * 100)}%</span>
           </div>
           {#if !sel4First}
-            <p class="s4-hint muted">
-              Коснись объекта на плане — откроются тип и высота. Дальше можно идти и с
-              неподтверждёнными.
-            </p>
+            <div class="s4-empty">
+              <p class="s4-hint muted">Коснись объекта на плане — откроются тип и высота.</p>
+              {#if objects.length}
+                <button class="btn" onclick={continueReview}>
+                  {unconfirmed ? `Продолжить: неподтверждённых ${unconfirmed}` : "Выбрать объект"}
+                </button>
+              {/if}
+            </div>
           {/if}
         </div>
 
@@ -2001,6 +2049,7 @@
                 {#if !sel4First.heightConfirmed}
                   <button class="btn" onclick={confirmHeights}>Высота верна</button>
                 {/if}
+                <button class="btn" onclick={selectSimilar}>Выбрать похожие</button>
                 <button class="btn" onclick={closeSel4}>Готово</button>
               </div>
             </div>
@@ -2057,16 +2106,24 @@
   {/if}
 </div>
 
-<div class="bottom-bar">
-  {#if step === 4}
-    <div class="bar-row">
-      <button class="btn" onclick={selectSimilar} disabled={!sel4.length}>Выбрать похожие</button>
-      <button class="btn primary" onclick={next} disabled={!canNext}>Дальше</button>
-    </div>
-  {:else}
-    <button class="btn primary block" onclick={next} disabled={!canNext}>{step === 7 ? "Готово" : "Дальше"}</button>
-  {/if}
-</div>
+<button
+  class="fab"
+  onclick={next}
+  disabled={!canNext}
+  aria-label={step === 7 ? "Готово" : "Дальше"}
+  title={step === 7 ? "Готово" : "Дальше"}
+>
+  <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+    <path
+      d="M5 12h13M13 6l6 6-6 6"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </svg>
+</button>
 
 <style>
   .head { display: flex; align-items: center; gap: 8px; }
@@ -2187,24 +2244,31 @@
   .s4-side { display: contents; }
   .s4-table { display: none; }
   .s4-panel {
-    position: fixed; left: 8px; right: 8px; bottom: 84px; z-index: 40; margin: 0; gap: 8px;
-    max-height: 78vh; overflow-y: auto; background: #fff; border: 1px solid var(--line);
-    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
+    position: fixed; left: 8px; right: 8px; bottom: 84px; z-index: 40; margin: 0; gap: 5px;
+    max-height: 62vh; overflow-y: auto; background: #fff; border: 1px solid var(--line);
+    padding: 9px 11px; box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.18);
   }
-  .name-row { display: grid; gap: 4px; }
+  .s4-panel .row { gap: 6px; }
+  .s4-panel .row strong { font-size: 14px; }
+  .s4-panel .row .muted { font-size: 12px; }
+  .name-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
   .name-row input {
-    min-height: 42px; border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; background: #fff;
-    font: inherit;
+    min-height: 34px; border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; background: #fff;
+    font: inherit; font-size: 14px;
   }
-  .type-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-  .type-chips .tool { min-height: 38px; padding: 0 10px; font-size: 13px; }
-  .h-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .stepper { display: flex; align-items: center; gap: 6px; }
-  .h-val { min-width: 78px; text-align: center; font-weight: 700; }
+  .type-chips { display: flex; flex-wrap: nowrap; gap: 5px; overflow-x: auto; padding-bottom: 2px; }
+  .type-chips .tool { min-height: 32px; padding: 0 10px; font-size: 12.5px; flex: 0 0 auto; white-space: nowrap; }
+  .h-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .h-row .muted { font-size: 12px; }
+  .stepper { display: flex; align-items: center; gap: 4px; }
+  .h-val { min-width: 62px; text-align: center; font-weight: 700; font-size: 14px; }
   .h-input {
-    width: 56px; min-height: 40px; border: 1px solid var(--line); border-radius: 10px; text-align: center;
-    padding: 0 4px; font: inherit;
+    width: 46px; min-height: 34px; border: 1px solid var(--line); border-radius: 9px; text-align: center;
+    padding: 0 2px; font: inherit; font-size: 14px;
   }
+  .stepper .zbtn { width: 34px; height: 34px; }
+  .s4-panel .review-actions { gap: 6px; }
+  .s4-panel .review-actions .btn { min-height: 38px; padding: 0 10px; font-size: 13px; }
   .plan-wrap svg circle.t4, .plan-wrap svg polygon.t4 {
     fill: var(--c); fill-opacity: 0.22; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke;
   }
@@ -2215,9 +2279,17 @@
   .obj-link.cur { background: rgba(47, 93, 58, 0.12); }
   .stat-warn { color: var(--warn); }
   .s4-hint { margin: 8px 4px 0; font-size: 13px; }
-  .bar-row { display: flex; gap: 8px; width: 100%; max-width: 528px; }
-  .bar-row .btn { flex: 1; }
-  .bar-row .btn.primary { flex: 1.2; }
+  .fab {
+    position: fixed; right: 16px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 45;
+    width: 60px; height: 60px; border-radius: 50%; border: none; padding: 0;
+    background: var(--accent); color: var(--accent-ink); display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); cursor: pointer;
+  }
+  .fab:disabled { opacity: 0.45; cursor: default; }
+  .s4-empty { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
+  .s4-empty .btn { min-height: 44px; padding: 0 14px; font-size: 14px; }
+  .screen { padding-bottom: 96px; }
+  .card.notice { padding-right: 78px; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
   .lg-item { display: inline-flex; align-items: center; gap: 5px; }
   .lg-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
