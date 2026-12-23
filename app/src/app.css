@@ -51,7 +51,7 @@ button, input { font: inherit; color: inherit; }
   gap: 8px;
   min-height: 50px;
   padding: 0 18px;
-  border-radius: 14px;
+  border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--accent);

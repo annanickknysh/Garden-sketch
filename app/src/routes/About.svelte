@@ -73,7 +73,8 @@
   .icon-btn {
     width: 44px; height: 44px; flex: none;
     border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
-    font-size: 20px; line-height: 1; cursor: pointer; color: var(--ink);
+    font-size: 20px; line-height: 1; font-weight: 600; cursor: pointer; color: var(--accent);
+    display: grid; place-items: center; padding: 0;
   }
   .about { display: grid; gap: 12px; }
   .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

@@ -1580,20 +1580,7 @@
       aria-label={step === 7 ? "Готово" : "Дальше"}
       title={step === 7 ? "Готово" : "Дальше"}
     >
-      {#if step === 7}
-        <span aria-hidden="true">✓</span>
-      {:else}
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <path
-            d="M5 12h13M13 6l6 6-6 6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      {/if}
+      {step === 7 ? "✓" : "→"}
     </button>
   </header>
 
@@ -1912,7 +1899,7 @@
         </div>
         <div class="plan-zoom" aria-label="Масштаб плана">
           <button class="zbtn" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
-          <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
+          <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>+</button>
           <button class="zbtn wide" onclick={resetView}>Весь план</button>
         </div>
         <span class="zlabel">{Math.round(zoom * 100)}%</span>
@@ -2081,7 +2068,7 @@
             </div>
             <div class="plan-zoom" aria-label="Масштаб плана">
               <button class="zbtn" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
-              <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>＋</button>
+              <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>+</button>
               <button class="zbtn wide" onclick={resetView}>Весь план</button>
               {#if step === 4 && sel4First}
                 <button class="zbtn wide" aria-label="К выбранному" onclick={focusSelected4}>⌖ К нему</button>
@@ -2243,7 +2230,7 @@
   .icon-btn {
     width: 44px; height: 44px; flex: none;
     border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
-    font-size: 20px; line-height: 1; cursor: pointer; color: var(--ink);
+    font-size: 20px; line-height: 1; font-weight: 600; cursor: pointer; color: var(--accent);
     display: grid; place-items: center; padding: 0;
   }
   .progress { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 14px 0 18px; }
@@ -2296,7 +2283,7 @@
   .plan-wrap svg circle.obj.sel { stroke: #1d4ed8; fill: rgba(29, 78, 216, 0.15); stroke-width: 3; }
   .plan-wrap svg.dragging { touch-action: none; }
   .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
-  .tool { min-height: 44px; padding: 0 11px; border-radius: 22px; border: 1px solid var(--line); background: #fff; color: var(--ink); font: inherit; font-size: 14px; font-weight: 600; }
+  .tool { min-height: 44px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--accent); font: inherit; font-size: 14px; font-weight: 600; }
   .tool.active { background: var(--accent); color: #fff; border-color: var(--accent); }
   .tools .hint { flex-basis: 100%; font-size: 13px; }
   .plan-wrap svg polygon.shape { stroke-width: 2; vector-effect: non-scaling-stroke; }
@@ -2331,11 +2318,11 @@
     justify-content: flex-end; width: 92px; z-index: 6;
   }
   .zbtn {
-    width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.92);
+    width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.92);
     font-size: 18px; font-weight: 700; color: var(--accent); display: flex; align-items: center; justify-content: center;
     cursor: pointer; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
   }
-  .zbtn.wide { width: auto; padding: 0 10px; font-size: 12px; height: 34px; }
+  .zbtn.wide { width: auto; padding: 0 12px; font-size: 12px; height: 34px; border-radius: 999px; }
   .zlabel {
     position: absolute; left: 8px; top: 8px; padding: 2px 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.85);
     font-size: 11px; color: var(--muted); z-index: 5; pointer-events: none;
@@ -2391,7 +2378,6 @@
   .obj-link.cur { background: rgba(47, 93, 58, 0.12); }
   .stat-warn { color: var(--warn); }
   .s4-hint { margin: 8px 4px 0; font-size: 13px; }
-  .icon-btn svg { vertical-align: middle; }
   .icon-btn:disabled { opacity: 0.45; cursor: default; }
   .s4-empty { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
   .s4-empty .btn { min-height: 44px; padding: 0 14px; font-size: 14px; }
