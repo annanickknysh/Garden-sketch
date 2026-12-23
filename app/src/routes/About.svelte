@@ -7,30 +7,65 @@
   async function checkUpdates() {
     if (busy) return;
     busy = true;
+    const svc = navigator.serviceWorker;
     try {
-      const reg = await navigator.serviceWorker?.getRegistration?.();
+      const reg = await svc?.getRegistration?.();
       if (!reg) {
         location.reload();
         return;
       }
+      const prevActive = reg.active;
+      let reloaded = false;
+      const reload = () => {
+        if (reloaded) return;
+        reloaded = true;
+        location.reload();
+      };
+      const onCtrl = () => reload();
+      svc.addEventListener("controllerchange", onCtrl);
+
       toast("Проверяю…");
       try {
         await reg.update();
       } catch {
+        svc.removeEventListener("controllerchange", onCtrl);
         toast("Не удалось проверить — нет интернета?");
         return;
       }
+
+      // новый воркер ещё устанавливается или ждёт
       const incoming = reg.installing || reg.waiting;
-      if (!incoming) {
-        toast("У вас последняя версия");
+      if (incoming) {
+        toast("Загружаю новую версию…");
+        if (incoming.state === "activated") {
+          reload();
+          return;
+        }
+        incoming.addEventListener("statechange", () => {
+          if (incoming.state === "activated") reload();
+        });
+        try {
+          reg.waiting?.postMessage({ type: "SKIP_WAITING" });
+        } catch {
+          /* воркер уже перешёл дальше */
+        }
+        // страховка: если новый воркер уже активен, но событие не пришло
+        setTimeout(() => {
+          if (reg.active && reg.active !== prevActive) reload();
+        }, 1200);
         return;
       }
-      toast("Загружаю новую версию…");
-      const done = () => location.reload();
-      if (incoming.state === "activated") done();
-      incoming.addEventListener("statechange", () => {
-        if (incoming.state === "activated") done();
-      });
+
+      // worker с skipWaiting мог активироваться прямо во время update(): тогда
+      // active уже другой, а страница всё ещё старая — перезагружаем
+      if (reg.active && reg.active !== prevActive) {
+        toast("Загружаю новую версию…");
+        reload();
+        return;
+      }
+
+      svc.removeEventListener("controllerchange", onCtrl);
+      toast("У вас последняя версия");
     } finally {
       busy = false;
     }
