@@ -31,6 +31,14 @@
     resolveView,
   } from "../lib/view";
   import {
+    EXPORT_H,
+    EXPORT_W,
+    buildPictureSvg,
+    loadLibrary,
+    planSignature,
+    type Library,
+  } from "../lib/sketch";
+  import {
     EYE_DEFAULT,
     EYE_MAX,
     EYE_MIN,
@@ -1063,6 +1071,229 @@
   function bump6(o: PlanObject, delta: number) {
     const cur = objHeight(o, viewCfg?.age ?? "adult");
     void setHeight6(o, Math.round((cur + delta) * 100) / 100);
+  }
+
+  // ---------- шаг 7: скетч и виды плана ----------
+  let s7mode = $state<"sketch" | "volumes">("sketch");
+  let lib7 = $state<Library | null>(null);
+  let s7busy = $state(false);
+  const sig7 = $derived(project ? planSignature(project) : "");
+  const views7 = $derived(project?.views ?? []);
+  const pic7 = $derived(
+    viewCfg && project?.objects?.length
+      ? buildPictureSvg(project.objects, viewCfg, {
+          eyeHeight: viewCfg.eyeH ?? EYE_DEFAULT,
+          fov: viewCfg.fov ?? FOV_DEFAULT,
+          width: 800,
+          height: 600,
+          mode: s7mode,
+          lib: lib7,
+        })
+      : "",
+  );
+
+  $effect(() => {
+    if (step === 7 && !lib7) {
+      loadLibrary()
+        .then((l) => (lib7 = l))
+        .catch(() => {});
+    }
+  });
+
+  // первый заход на шаг 7 — вид из шага 5 становится первым видом плана
+  $effect(() => {
+    if (step === 7 && project && project.view && !(project.views && project.views.length)) {
+      const now = Date.now();
+      void saveCurrent({
+        views: [
+          {
+            id: crypto.randomUUID(),
+            name: "Вид 1",
+            cfg: { ...project.view },
+            sig: planSignature(project),
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      });
+    }
+  });
+
+  function sameCfg(a: ViewConfig, b: ViewConfig): boolean {
+    return (
+      a.depthM === b.depthM &&
+      a.age === b.age &&
+      Math.abs(a.from.x - b.from.x) < 0.02 &&
+      Math.abs(a.from.y - b.from.y) < 0.02 &&
+      Math.abs(a.to.x - b.to.x) < 0.02 &&
+      Math.abs(a.to.y - b.to.y) < 0.02 &&
+      (a.eyeH ?? EYE_DEFAULT) === (b.eyeH ?? EYE_DEFAULT) &&
+      (a.fov ?? FOV_DEFAULT) === (b.fov ?? FOV_DEFAULT) &&
+      (a.hidden ?? []).join(",") === (b.hidden ?? []).join(",")
+    );
+  }
+
+  function newView7() {
+    if (!project?.view) return;
+    const v = project.views ?? [];
+    const now = Date.now();
+    void saveCurrent({
+      views: [
+        ...v,
+        {
+          id: crypto.randomUUID(),
+          name: `Вид ${v.length + 1}`,
+          cfg: { ...project.view },
+          sig: sig7,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+  }
+
+  function pickView7(id: string) {
+    const v = views7.find((x) => x.id === id);
+    if (!v) return;
+    void saveCurrent({ view: { ...v.cfg } });
+  }
+
+  function renameView7(id: string, name: string) {
+    const n = name.trim().slice(0, 60) || "Вид";
+    void saveCurrent({ views: views7.map((x) => (x.id === id ? { ...x, name: n } : x)) });
+  }
+
+  function copyView7(id: string) {
+    const v = views7.find((x) => x.id === id);
+    if (!v) return;
+    const now = Date.now();
+    void saveCurrent({
+      views: [
+        ...views7,
+        { ...v, id: crypto.randomUUID(), name: `${v.name} копия`, createdAt: now, updatedAt: now },
+      ],
+    });
+  }
+
+  function deleteView7(id: string) {
+    void saveCurrent({ views: views7.filter((x) => x.id !== id) });
+  }
+
+  function refreshView7(id: string) {
+    void saveCurrent({
+      views: views7.map((x) => (x.id === id ? { ...x, sig: sig7, updatedAt: Date.now() } : x)),
+    });
+  }
+
+  function refreshAllViews7() {
+    const now = Date.now();
+    void saveCurrent({
+      views: views7.map((x) => (x.sig !== sig7 ? { ...x, sig: sig7, updatedAt: now } : x)),
+    });
+  }
+
+  async function makePng7(): Promise<Blob | null> {
+    if (!project || !viewCfg || !project.objects?.length) return null;
+    const svg = buildPictureSvg(project.objects, viewCfg, {
+      eyeHeight: viewCfg.eyeH ?? EYE_DEFAULT,
+      fov: viewCfg.fov ?? FOV_DEFAULT,
+      width: EXPORT_W,
+      height: EXPORT_H,
+      mode: s7mode,
+      lib: lib7,
+    });
+    const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+    try {
+      const img = new Image();
+      await new Promise<void>((res, rej) => {
+        img.onload = () => res();
+        img.onerror = () => rej(new Error("svg"));
+        img.src = url;
+      });
+      const c = document.createElement("canvas");
+      c.width = EXPORT_W;
+      c.height = EXPORT_H;
+      const ctx = c.getContext("2d");
+      if (!ctx) return null;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, EXPORT_W, EXPORT_H);
+      ctx.drawImage(img, 0, 0, EXPORT_W, EXPORT_H);
+      return await new Promise<Blob | null>((res) => c.toBlob(res, "image/png"));
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  function fileName7(): string {
+    const v = views7.find((x) => viewCfg && sameCfg(x.cfg, viewCfg));
+    const n = (v?.name ?? "скетч")
+      .toLowerCase()
+      .replace(/[^a-zа-яё0-9]+/gi, "-")
+      .replace(/^-+|-+$/g, "");
+    return `sketch-${n || "vid"}.png`;
+  }
+
+  async function download7() {
+    if (s7busy) return;
+    s7busy = true;
+    try {
+      const b = await makePng7();
+      if (!b) {
+        toast("Не удалось собрать PNG");
+        return;
+      }
+      const url = URL.createObjectURL(b);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName7();
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast("PNG 3200 × 2400 сохранён");
+    } catch {
+      toast("Не удалось собрать PNG");
+    } finally {
+      s7busy = false;
+    }
+  }
+
+  async function share7() {
+    if (s7busy) return;
+    s7busy = true;
+    try {
+      const b = await makePng7();
+      if (!b) {
+        toast("Не удалось собрать PNG");
+        return;
+      }
+      const file = new File([b], fileName7(), { type: "image/png" });
+      const nav = navigator as Navigator & {
+        canShare?: (d: { files: File[] }) => boolean;
+        share?: (d: { files?: File[]; title?: string }) => Promise<void>;
+      };
+      if (nav.canShare?.({ files: [file] }) && nav.share) {
+        try {
+          await nav.share({ files: [file], title: "Скетч сада" });
+        } catch {
+          /* пользователь закрыл окно «Поделиться» */
+        }
+        return;
+      }
+      const url = URL.createObjectURL(b);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast("PNG сохранён — можно отправить");
+    } catch {
+      toast("Не удалось собрать PNG");
+    } finally {
+      s7busy = false;
+    }
   }
 
   async function selectSimilar() {
@@ -2978,13 +3209,85 @@
     {:else}
       <div class="card notice">Сначала выберите точки «от» и «к» на шаге 5.</div>
     {/if}
-  {:else}
-    <div class="card soon">
-      <h2>Шаг {step} — впереди</h2>
-      <p class="muted">
-        Каркас приложения готов, шаги 3–7 добавляются следующими частями разработки.
-      </p>
-    </div>
+  {:else if step === 7}
+    {#if project.objects && project.objects.length && viewCfg && lib7}
+      <div class="s5-grid">
+        <div class="s5-plan">
+          <div class="s7-pic">{@html pic7}</div>
+          <div class="seg5 s7-seg" role="group" aria-label="Что показать">
+            <button
+              class={s7mode === "sketch" ? "tool active" : "tool"}
+              onclick={() => (s7mode = "sketch")}>Скетч</button
+            >
+            <button
+              class={s7mode === "volumes" ? "tool active" : "tool"}
+              onclick={() => (s7mode = "volumes")}>Объёмы</button
+            >
+          </div>
+        </div>
+
+        <div class="s5-side">
+          <div class="s7-views-head">
+            <strong>Виды этого плана</strong>
+            <span class="muted small">{views7.length}</span>
+          </div>
+
+          {#each views7 as v (v.id)}
+            <div class={viewCfg && sameCfg(v.cfg, viewCfg) ? "s7-view active" : "s7-view"}>
+              <div class="s7-view-top">
+                <input
+                  class="s7-name"
+                  value={v.name}
+                  aria-label="Название вида"
+                  onchange={(e) => renameView7(v.id, e.currentTarget.value)}
+                />
+                <button
+                  class={viewCfg && sameCfg(v.cfg, viewCfg) ? "tool active" : "tool"}
+                  onclick={() => pickView7(v.id)}
+                >
+                  {viewCfg && sameCfg(v.cfg, viewCfg) ? "Показан" : "Показать"}
+                </button>
+              </div>
+              <div class="s7-view-meta">
+                <span class="muted small">
+                  {v.cfg.age === "now" ? "сейчас" : "взрослые"} · глубина {v.cfg.depthM} м · {fmt(
+                    v.cfg.eyeH ?? EYE_DEFAULT,
+                  )} м / {v.cfg.fov ?? FOV_DEFAULT}°
+                </span>
+                <span class="s7-view-actions">
+                  <button class="btn small" onclick={() => copyView7(v.id)}>Копия</button>
+                  <button class="btn small" onclick={() => deleteView7(v.id)}>Удалить</button>
+                </span>
+              </div>
+              {#if v.sig !== sig7}
+                <div class="warn-box">
+                  <span>План изменился — старый скетч пора обновить.</span>
+                  <button class="btn small" onclick={() => refreshView7(v.id)}>Обновить</button>
+                </div>
+              {/if}
+            </div>
+          {/each}
+
+          <button class="btn block" onclick={newView7}>+ Новый вид</button>
+
+          {#if views7.filter((v) => v.sig !== sig7).length > 1}
+            <button class="btn block" onclick={refreshAllViews7}>Обновить все виды</button>
+          {/if}
+
+          <div class="s7-actions">
+            <button class="btn" onclick={share7} disabled={s7busy}>Поделиться</button>
+            <button class="btn primary" onclick={download7} disabled={s7busy}>Сохранить PNG</button>
+          </div>
+          <p class="muted small">PNG 4:3, 3200 × 2400 точек, белый фон.</p>
+        </div>
+      </div>
+    {:else if !project.objects || !project.objects.length}
+      <div class="card notice">Сначала распознайте объекты и задайте вид.</div>
+    {:else if !viewCfg}
+      <div class="card notice">Сначала выберите точки «от» и «к» на шаге 5.</div>
+    {:else}
+      <div class="card notice">Загружаю библиотеку рисунков…</div>
+    {/if}
   {/if}
 </div>
 
@@ -3108,6 +3411,27 @@
   .screen.wide { max-width: 1080px; }
   .s4-grid { display: block; }
   .s5-grid { display: block; }
+  .s7-pic {
+    border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #fff;
+  }
+  .s7-pic :global(svg) { display: block; width: 100%; height: auto; }
+  .s7-seg { margin-top: 8px; }
+  .s7-views-head { display: flex; align-items: baseline; justify-content: space-between; }
+  .s7-view {
+    display: grid; gap: 8px; padding: 10px; border-radius: 14px; border: 1px solid var(--line);
+    background: #fff;
+  }
+  .s7-view.active { border-color: var(--accent); background: #f1f7f0; }
+  .s7-view-top { display: flex; gap: 8px; align-items: center; }
+  .s7-name {
+    flex: 1; min-width: 0; min-height: 38px; border: 1px solid var(--line); border-radius: 12px;
+    background: #fff; padding: 0 10px; font: inherit; font-size: 14px; color: var(--ink);
+  }
+  .s7-view-top .tool { flex: none; min-height: 38px; padding: 0 12px; font-size: 13px; }
+  .s7-view-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+  .s7-view-actions { display: flex; gap: 6px; }
+  .s7-view-actions .btn, .s7-view .warn-box .btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .s7-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .s6-svg {
     width: 100%; height: auto; display: block; border-radius: 14px; border: 1px solid var(--line);
     background: #fff; touch-action: manipulation;

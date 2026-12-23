@@ -1,0 +1,25 @@
+{
+ "version": 1,
+ "drawings": {
+  "bush": "Куст",
+  "tree": "Лиственное дерево",
+  "airy-tree": "Ажурное дерево",
+  "conifer": "Хвойное дерево",
+  "tub": "Банный чан",
+  "perennial-flower": "Цветущий многолетник",
+  "perennial-broadleaf": "Широколистный многолетник",
+  "grass": "Трава",
+  "water": "Вода с бортом",
+  "path": "Фактура дорожки"
+ },
+ "byType": {
+  "bush": "bush",
+  "tree": "tree",
+  "conifer": "conifer",
+  "perennial": "perennial-flower",
+  "grass": "grass",
+  "tub": "tub",
+  "pond": "water",
+  "path": "path"
+ }
+}

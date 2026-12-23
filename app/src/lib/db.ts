@@ -117,6 +117,16 @@ export interface ViewConfig {
   hidden?: string[];
 }
 
+export interface SavedView {
+  id: string;
+  name: string;
+  cfg: ViewConfig;
+  /** отпечаток плана, для которого сделан скетч */
+  sig: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -135,6 +145,8 @@ export interface Project {
   objects?: PlanObject[] | null;
   /** шаг 5: откуда смотрим */
   view?: ViewConfig | null;
+  /** шаг 7: виды плана (скетчи) */
+  views?: SavedView[] | null;
   createdAt: string;
   updatedAt: string;
 }
