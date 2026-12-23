@@ -109,6 +109,12 @@ export interface ViewConfig {
   offsetM?: number;
   /** направление, если mode === "compass" */
   compass?: "S>N" | "N>S" | "W>E" | "E>W";
+  /** шаг 6: высота глаз, м (0,5…10) */
+  eyeH?: number;
+  /** шаг 6: угол обзора, градусы (30…90) */
+  fov?: number;
+  /** шаг 6: объекты, скрытые только в этом виде */
+  hidden?: string[];
 }
 
 export interface Project {

@@ -30,6 +30,19 @@
     planBounds,
     resolveView,
   } from "../lib/view";
+  import {
+    EYE_DEFAULT,
+    EYE_MAX,
+    EYE_MIN,
+    FOV_DEFAULT,
+    FOV_MAX,
+    FOV_MIN,
+    IMG_H,
+    IMG_W,
+    buildScene,
+    hitFace,
+    objHeight,
+  } from "../lib/volumes";
 
   let { id, step }: { id: string; step: number } = $props();
 
@@ -979,6 +992,79 @@
     void setView({ from, fromObjId: undefined });
   }
 
+  // ---------- шаг 6: объёмы ----------
+  let s6sel = $state<string | null>(null);
+  const eyeH6 = $derived(viewCfg?.eyeH ?? EYE_DEFAULT);
+  const fov6 = $derived(viewCfg?.fov ?? FOV_DEFAULT);
+  const hidden6 = $derived(viewCfg?.hidden ?? []);
+  const scene6 = $derived(
+    viewCfg && project?.objects?.length
+      ? buildScene(project.objects, viewCfg, { eyeHeight: eyeH6, fov: fov6 })
+      : null,
+  );
+  const sel6 = $derived(s6sel ? (objects.find((o) => o.id === s6sel) ?? null) : null);
+  const sel6n = $derived(sel6 ? objects.findIndex((o) => o.id === sel6.id) + 1 : 0);
+
+  function tapScene(e: PointerEvent) {
+    if (!scene6) return;
+    const svg = e.currentTarget as SVGSVGElement;
+    const r = svg.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / Math.max(1, r.width)) * IMG_W;
+    const y = ((e.clientY - r.top) / Math.max(1, r.height)) * IMG_H;
+    const id = hitFace(scene6, x, y);
+    s6sel = id;
+  }
+
+  function setEyeH(raw: string) {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    void setView({ eyeH: Math.min(EYE_MAX, Math.max(EYE_MIN, Math.round(v * 10) / 10)) });
+  }
+
+  function setFov6(raw: string) {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    void setView({ fov: Math.min(FOV_MAX, Math.max(FOV_MIN, Math.round(v))) });
+  }
+
+  function hideInView(id: string) {
+    s6sel = null;
+    if (!hidden6.includes(id)) void setView({ hidden: [...hidden6, id] });
+  }
+
+  function unhideAll() {
+    void setView({ hidden: [] });
+  }
+
+  async function setHeight6(o: PlanObject, raw: number) {
+    if (!Number.isFinite(raw) || !project?.objects) return;
+    const h = Math.round(Math.min(30, Math.max(0.05, raw)) * 100) / 100;
+    const age = viewCfg?.age ?? "adult";
+    const next = project.objects.map((x) => {
+      if (x.id !== o.id) return x;
+      if (age === "now") return { ...x, heightNowM: h, heightNowConfirmed: true };
+      const prev = x.heightM ?? typeInfo(x.type ?? defaultTypeFor(x)).height;
+      const ratio = prev > 0 && x.heightNowM != null ? x.heightNowM / prev : null;
+      return {
+        ...x,
+        heightM: h,
+        heightConfirmed: true,
+        ...(ratio != null ? { heightNowM: Math.round(h * ratio * 100) / 100 } : {}),
+      };
+    });
+    await saveCurrent({ objects: next });
+  }
+
+  function setHeight6Text(o: PlanObject, raw: string) {
+    const v = Number(raw.replace(",", ".").replace(/[^\d.-]/g, ""));
+    if (Number.isFinite(v)) void setHeight6(o, v);
+  }
+
+  function bump6(o: PlanObject, delta: number) {
+    const cur = objHeight(o, viewCfg?.age ?? "adult");
+    void setHeight6(o, Math.round((cur + delta) * 100) / 100);
+  }
+
   async function selectSimilar() {
     const base = sel4First;
     if (!base) return;
@@ -1808,7 +1894,7 @@
     if (step === 2) return Boolean(project.grid || project.scale);
     if (step === 3) return Boolean(project.objects && project.objects.length > 0);
     if (step === 4) return Boolean(project.objects && project.objects.length > 0);
-    if (step === 5) return Boolean(project.view);
+    if (step === 5 || step === 6) return Boolean(project.view);
     return true;
   });
 </script>
@@ -2750,6 +2836,148 @@
     {:else}
       <div class="card notice">Сначала задайте типы и высоты на шаге 4.</div>
     {/if}
+  {:else if step === 6}
+    {#if project.objects && project.objects.length && viewCfg && scene6}
+      <div class="stat-line">
+        {project.name} · {viewCfg.age === "now" ? "сейчас" : "взрослые"} · глубина {viewCfg.depthM} м
+      </div>
+
+      <div class="s5-grid">
+        <div class="s5-plan">
+          <svg
+            class="s6-svg"
+            viewBox={`0 0 ${IMG_W} ${IMG_H}`}
+            role="img"
+            aria-label="Объёмы участка в перспективе"
+            onpointerdown={tapScene}
+          >
+            <rect x="0" y="0" width={IMG_W} height={IMG_H} fill="#ffffff" />
+            <line class="s6-horizon" x1="0" y1={scene6.horizon} x2={IMG_W} y2={scene6.horizon} />
+            {#each scene6.faces as f, fi (f.id + ":" + fi)}
+              <polygon
+                points={f.pts.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(" ")}
+                fill={f.fill}
+                stroke={f.id === s6sel ? "#3f7a4e" : f.stroke}
+                stroke-width={f.id === s6sel ? 2.6 : 1.6}
+                stroke-linejoin="round"
+                vector-effect="non-scaling-stroke"
+              />
+              {#if f.lines}
+                {#each f.lines as ln, li (li)}
+                  <polyline
+                    points={ln.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(" ")}
+                    fill="none"
+                    stroke={f.stroke}
+                    stroke-width="1.2"
+                    stroke-linejoin="round"
+                    vector-effect="non-scaling-stroke"
+                    opacity="0.7"
+                  />
+                {/each}
+              {/if}
+            {/each}
+          </svg>
+          <p class="muted small s6-tip">
+            {s6sel
+              ? `Выбрано: № ${sel6n} · ${sel6?.name ?? (sel6 ? typeInfo(sel6.type ?? defaultTypeFor(sel6)).label : "")}`
+              : "Коснись объёма — откроются тип, размеры и высота"}
+          </p>
+        </div>
+
+        <div class="s5-side">
+          {#if scene6.big}
+            <div class="warn-box">
+              <span>«{scene6.big.label}» закрывает больше трети кадра.</span>
+              <button class="btn small" onclick={() => hideInView(scene6.big!.id)}>Скрыть в этом виде</button>
+            </div>
+          {/if}
+          {#if hidden6.length}
+            <div class="warn-box">
+              <span>Скрыто в этом виде: {hidden6.length}.</span>
+              <button class="btn small" onclick={unhideAll}>Вернуть</button>
+            </div>
+          {/if}
+
+          {#if sel6}
+            <div class="card s5-card">
+              <div class="h-row">
+                <strong>
+                  № {sel6n} · {sel6.name ?? typeInfo(sel6.type ?? defaultTypeFor(sel6)).label}
+                </strong>
+                <button class="zbtn" aria-label="Закрыть" onclick={() => (s6sel = null)}>×</button>
+              </div>
+              <div class="muted small">
+                {sel6.kind === "plant"
+                  ? `крона ${fmt(sel6.diameterM)} м`
+                  : `размер ${fmt(sel6.diameterM)} м`} · {typeInfo(sel6.type ?? defaultTypeFor(sel6)).label}
+              </div>
+              <div class="h-row">
+                <span class="muted">Высота {viewCfg.age === "now" ? "сейчас" : "взрослого"}</span>
+                <div class="stepper">
+                  <button class="zbtn" aria-label="Меньше" onclick={() => bump6(sel6, -0.1)}>−</button>
+                  <input
+                    class="h-input"
+                    type="text"
+                    inputmode="decimal"
+                    value={fmt(objHeight(sel6, viewCfg.age))}
+                    onchange={(e) => setHeight6Text(sel6, e.currentTarget.value)}
+                    aria-label="Высота, метры"
+                  />
+                  <span class="muted">м</span>
+                  <button class="zbtn" aria-label="Больше" onclick={() => bump6(sel6, 0.1)}>+</button>
+                </div>
+              </div>
+              <button class="btn small" onclick={() => (s6sel = null)}>Готово</button>
+            </div>
+          {/if}
+
+          <div class="card s5-card">
+            <div class="h-row">
+              <span>Высота глаз</span>
+              <strong>{fmt(eyeH6)} м</strong>
+            </div>
+            <input
+              class="range"
+              type="range"
+              min={EYE_MIN}
+              max={EYE_MAX}
+              step="0.1"
+              value={eyeH6}
+              aria-label="Высота глаз"
+              oninput={(e) => setEyeH(e.currentTarget.value)}
+            />
+            <div class="h-row">
+              <span>Угол обзора</span>
+              <strong>{fov6}°</strong>
+            </div>
+            <input
+              class="range"
+              type="range"
+              min={FOV_MIN}
+              max={FOV_MAX}
+              step="1"
+              value={fov6}
+              aria-label="Угол обзора"
+              oninput={(e) => setFov6(e.currentTarget.value)}
+            />
+            <div class="seg5" role="group" aria-label="Возраст посадок">
+              <button
+                class={viewCfg.age === "now" ? "tool active" : "tool"}
+                onclick={() => setView({ age: "now" })}>Сейчас</button
+              >
+              <button
+                class={viewCfg.age === "adult" ? "tool active" : "tool"}
+                onclick={() => setView({ age: "adult" })}>Взрослые</button
+              >
+            </div>
+          </div>
+
+          <button class="btn primary block" onclick={next}>Дальше: скетч</button>
+        </div>
+      </div>
+    {:else}
+      <div class="card notice">Сначала выберите точки «от» и «к» на шаге 5.</div>
+    {/if}
   {:else}
     <div class="card soon">
       <h2>Шаг {step} — впереди</h2>
@@ -2880,6 +3108,16 @@
   .screen.wide { max-width: 1080px; }
   .s4-grid { display: block; }
   .s5-grid { display: block; }
+  .s6-svg {
+    width: 100%; height: auto; display: block; border-radius: 14px; border: 1px solid var(--line);
+    background: #fff; touch-action: manipulation;
+  }
+  .s6-horizon { stroke: #d9d4c7; stroke-dasharray: 6 6; vector-effect: non-scaling-stroke; }
+  .s6-tip { margin: 6px 2px 0; }
+  .h-input {
+    width: 58px; min-height: 34px; text-align: center; border: 1px solid var(--line);
+    border-radius: 999px; font: inherit; font-size: 14px; background: #fff; padding: 0 6px;
+  }
   .pick-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .pick-btn {
     display: flex; gap: 8px; align-items: flex-start; text-align: left; padding: 10px;
