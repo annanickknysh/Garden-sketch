@@ -12,10 +12,23 @@
   import type { ShapeRegion } from "@garden-sketch/core";
   import { tick } from "svelte";
   import { go, saveCurrent, store } from "../lib/state.svelte";
-  import type { ObjectType, PlanObject } from "../lib/db";
+  import type { ObjectType, PlanObject, ViewConfig, ViewPoint } from "../lib/db";
   import { allNames, putName } from "../lib/db";
   import { OBJECT_TYPES, defaultTypeFor, ratioHeightNow, sizePx, typeInfo } from "../lib/types";
   import { toast } from "../lib/toast.svelte";
+  import {
+    COMPASS_OPTIONS,
+    DEPTH_MAX,
+    DEPTH_MIN,
+    OFFSET_DEFAULT,
+    VIEW_FOV,
+    defaultView,
+    dist,
+    edgePoint,
+    findInside,
+    objLabel,
+    resolveView,
+  } from "../lib/view";
 
   let { id, step }: { id: string; step: number } = $props();
 
@@ -61,7 +74,7 @@
   let panX = $state(0);
   let panY = $state(0);
   let wrapW = $state(0);
-  let dragMode = $state<"plant" | "shape" | "vertex" | null>(null);
+  let dragMode = $state<"plant" | "shape" | "vertex" | "vfrom" | "vto" | null>(null);
   let dragVertex = $state(-1);
   const activePointers = new Map<number, { x: number; y: number }>();
   let gesture = $state<
@@ -784,6 +797,102 @@
     }
   }
 
+  // ---------- шаг 5: откуда смотрим ----------
+  let vdrag = $state<ViewConfig | null>(null);
+  const viewCfg = $derived<ViewConfig | null>(vdrag ?? project?.view ?? null);
+  const vpts = $derived(viewCfg ? resolveView(viewCfg, objects) : null);
+  const vdist = $derived(vpts ? dist(vpts.from, vpts.to) : 0);
+  const toLabel = $derived.by(() => {
+    const v = viewCfg;
+    if (!v) return "«цель»";
+    const o = v.toObjId ? objects.find((x) => x.id === v.toObjId) : null;
+    return o ? `«${o.name ?? typeInfo(o.type).label}»` : "цели";
+  });
+  const insideEye = $derived(vpts && !vdrag ? findInside(objects, vpts.from) : null);
+  const tooFar = $derived(viewCfg ? vdist > viewCfg.depthM + 0.05 : false);
+  const vFovHalf = $derived((VIEW_FOV / 2) * (Math.PI / 180));
+  const vLabelPx = $derived(Math.min(46, Math.max(12, 30 / zoom)));
+  const vPtR = $derived(Math.min(30, Math.max(8, 20 / zoom)));
+
+  function mToPx(q: ViewPoint): { x: number; y: number } {
+    return { x: origin.x + q.x / Math.max(mpp, 1e-6), y: origin.y + q.y / Math.max(mpp, 1e-6) };
+  }
+
+  const sector = $derived.by(() => {
+    if (!vpts || !viewCfg || !gridRaster) return null;
+    const a = mToPx(vpts.from);
+    const b = mToPx(vpts.to);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return null;
+    const ang = Math.atan2(dy, dx);
+    const r = viewCfg.depthM / Math.max(mpp, 1e-6);
+    const N = 20;
+    const pts: { x: number; y: number }[] = [a];
+    for (let i = 0; i <= N; i++) {
+      const tt = ang - vFovHalf + (2 * vFovHalf * i) / N;
+      pts.push({ x: a.x + Math.cos(tt) * r, y: a.y + Math.sin(tt) * r });
+    }
+    const d = pts.map((q, i) => `${i ? "L" : "M"}${q.x.toFixed(1)} ${q.y.toFixed(1)}`).join(" ") + " Z";
+    const left = { x: a.x + Math.cos(ang - vFovHalf) * r, y: a.y + Math.sin(ang - vFovHalf) * r };
+    const right = { x: a.x + Math.cos(ang + vFovHalf) * r, y: a.y + Math.sin(ang + vFovHalf) * r };
+    return { d, a, b, left, right, r, len, within: len <= r };
+  });
+
+  $effect(() => {
+    if (step === 5 && project?.objects?.length && !project.view) {
+      void saveCurrent({ view: defaultView(project.objects) });
+    }
+  });
+
+  async function setView(patch: Partial<ViewConfig>) {
+    if (!project) return;
+    const base = project.view ?? (project.objects?.length ? defaultView(project.objects) : null);
+    if (!base) return;
+    const next = { ...base, ...patch };
+    const p = resolveView(next, objects);
+    await saveCurrent({ view: { ...next, from: p.from, to: p.to } });
+  }
+
+  function setMeters(which: "from" | "to", axis: "x" | "y", raw: string) {
+    if (!viewCfg) return;
+    const v = Number(raw.replace(",", ".").replace(/[^\d.-]/g, ""));
+    if (!Number.isFinite(v)) return;
+    const pt = { ...(viewCfg[which]), [axis]: Math.round(v * 100) / 100 };
+    if (which === "from") void setView({ from: pt, fromObjId: undefined });
+    else void setView({ to: pt, toObjId: undefined });
+  }
+
+  function pickObj(which: "from" | "to", raw: string) {
+    const idv = raw || undefined;
+    void setView(which === "from" ? { fromObjId: idv } : { toObjId: idv });
+  }
+
+  function bumpOffset(delta: number) {
+    if (!viewCfg) return;
+    const cur = viewCfg.offsetM ?? OFFSET_DEFAULT;
+    const v = Math.min(20, Math.max(0, Math.round((cur + delta) * 10) / 10));
+    void setView({ offsetM: v });
+  }
+
+  function setDepthValue(raw: string) {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return;
+    void setView({ depthM: Math.min(DEPTH_MAX, Math.max(DEPTH_MIN, Math.round(v))) });
+  }
+
+  function raiseDepth() {
+    if (!viewCfg) return;
+    void setView({ depthM: Math.min(DEPTH_MAX, Math.max(DEPTH_MIN, Math.ceil(vdist))) });
+  }
+
+  function moveEyeOut() {
+    if (!viewCfg || !vpts || !insideEye) return;
+    const from = edgePoint(insideEye, vpts.to, viewCfg.offsetM ?? OFFSET_DEFAULT);
+    void setView({ from, fromObjId: undefined });
+  }
+
   async function selectSimilar() {
     const base = sel4First;
     if (!base) return;
@@ -943,7 +1052,7 @@
   }
 
   async function onPlanPointerDown(e: PointerEvent) {
-    if ((step !== 3 && step !== 4) || !project) return;
+    if ((step !== 3 && step !== 4 && step !== 5) || !project) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (activePointers.size === 2) {
       cancelAnimationFrame(anim);
@@ -968,6 +1077,34 @@
     if (activePointers.size > 2) return;
     const pt = toImg(e);
     if (!pt) return;
+    if (step === 5) {
+      cancelAnimationFrame(anim);
+      const svg = e.currentTarget as SVGSVGElement;
+      const rr = svg.getBoundingClientRect();
+      const hitR = ((gridRaster?.width ?? 1640) / Math.max(1, rr.width)) * 30;
+      const vp = vpts;
+      const base = project.view;
+      if (vp && base && !vdrag) {
+        const fp = mToPx(vp.from);
+        const tp = mToPx(vp.to);
+        const dF = Math.hypot(pt.x - fp.x, pt.y - fp.y);
+        const dT = Math.hypot(pt.x - tp.x, pt.y - tp.y);
+        if (dF <= hitR || dT <= hitR) {
+          if (dF <= hitR && dF <= dT) {
+            dragMode = "vfrom";
+            vdrag = { ...base, from: vp.from, to: vp.to, fromObjId: undefined };
+          } else {
+            dragMode = "vto";
+            vdrag = { ...base, from: vp.from, to: vp.to, toObjId: undefined };
+          }
+          capture(e);
+          e.preventDefault();
+          return;
+        }
+      }
+      gesture = { kind: "pan", x0: e.clientX, y0: e.clientY, panX0: panX, panY0: panY, moved: false };
+      return;
+    }
     if (step === 4) {
       cancelAnimationFrame(anim);
       const hit = hitObject(pt.x, pt.y) ?? hitShape(pt.x, pt.y);
@@ -1077,6 +1214,16 @@
         panX = gesture.panX0 + dx;
         panY = gesture.panY0 + dy;
       }
+      return;
+    }
+    if ((dragMode === "vfrom" || dragMode === "vto") && vdrag) {
+      const pt = toImg(e);
+      if (!pt) return;
+      const m = { x: (pt.x - origin.x) * mpp, y: (pt.y - origin.y) * mpp };
+      vdrag =
+        dragMode === "vfrom"
+          ? { ...vdrag, from: m, fromObjId: undefined }
+          : { ...vdrag, to: m, toObjId: undefined };
       return;
     }
     if (!dragMode || !selectedId || !project) return;
@@ -1205,6 +1352,13 @@
       const moved = gesture.moved;
       gesture = null;
       if (!moved) selectedId = null;
+      return;
+    }
+    if (dragMode === "vfrom" || dragMode === "vto") {
+      const v = vdrag;
+      dragMode = null;
+      vdrag = null;
+      if (v) await saveCurrent({ view: v });
       return;
     }
     if (!dragMode) return;
@@ -1560,12 +1714,12 @@
     if (step === 1) return Boolean(plants);
     if (step === 2) return Boolean(project.grid || project.scale);
     if (step === 3) return Boolean(project.objects && project.objects.length > 0);
-    if (step === 4) return Boolean(project.objects && project.objects.length > 0);
+    if (step === 4 || step === 5) return Boolean(project.objects && project.objects.length > 0);
     return true;
   });
 </script>
 
-<div class={step === 4 ? "screen wide" : "screen"}>
+<div class={step === 4 || step === 5 ? "screen wide" : "screen"}>
   <header class="head">
     <button class="icon-btn" aria-label="Назад" onclick={back}>‹</button>
     <div class="titles">
@@ -2211,6 +2365,236 @@
     {:else}
       <div class="card notice">Сначала распознайте объекты на шаге 3.</div>
     {/if}
+  {:else if step === 5}
+    {#if project.objects && gridRaster && project.objects.length && viewCfg && vpts}
+      <div class="stat-line">
+        {project.name} · глубина {viewCfg.depthM} м · {viewCfg.age === "now" ? "сейчас" : "взрослые"}
+      </div>
+
+      <div class="s5-grid">
+        <div class="s5-plan">
+          <div class="plan-wrap square" bind:clientWidth={wrapW}>
+            <div class="canvas" style={canvasStyle()}>
+              <img src={gridRaster.dataUrl} alt="План участка" />
+              <svg
+                viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
+                role="presentation"
+                class={gesture ? "dragging" : ""}
+                onpointerdown={onPlanPointerDown}
+                onpointermove={onPlanPointerMove}
+                onpointerup={onPlanPointerUp}
+                onpointercancel={onPlanPointerUp}
+              >
+                {#each project.objects as o (o.id)}
+                  {#if o.kind === "plant"}
+                    <circle
+                      cx={o.cxPx}
+                      cy={o.cyPx}
+                      r={o.diameterPx / 2}
+                      class="t5"
+                      style={`--c:${typeInfo(o.type ?? defaultTypeFor(o)).color}`}
+                    />
+                  {:else if o.polygonPx}
+                    <polygon
+                      points={o.polygonPx.map((q) => `${q.x},${q.y}`).join(" ")}
+                      class="t5"
+                      style={`--c:${typeInfo(o.type ?? defaultTypeFor(o)).color}`}
+                    />
+                  {/if}
+                {/each}
+                {#if sector}
+                  <path class="sector" d={sector.d} />
+                  <line class="ray" x1={sector.a.x} y1={sector.a.y} x2={sector.left.x} y2={sector.left.y} />
+                  <line class="ray" x1={sector.a.x} y1={sector.a.y} x2={sector.right.x} y2={sector.right.y} />
+                  <line
+                    class="axis5"
+                    x1={sector.a.x}
+                    y1={sector.a.y}
+                    x2={sector.b.x}
+                    y2={sector.b.y}
+                    stroke-dasharray="4 4"
+                  />
+                  <circle class="pt-from" cx={sector.a.x} cy={sector.a.y} r={vPtR} />
+                  <circle class="pt-to" cx={sector.b.x} cy={sector.b.y} r={vPtR} />
+                  <circle class="pt-to-in" cx={sector.b.x} cy={sector.b.y} r={vPtR * 0.4} />
+                  <text
+                    x={sector.a.x + vPtR * 1.5}
+                    y={sector.a.y - vPtR * 1.2}
+                    class="pt-label"
+                    style={`font-size:${vLabelPx.toFixed(1)}px;stroke-width:${(vLabelPx * 0.28).toFixed(1)}px`}
+                    >от</text
+                  >
+                  <text
+                    x={sector.b.x + vPtR * 1.5}
+                    y={sector.b.y - vPtR * 1.2}
+                    class="pt-label"
+                    style={`font-size:${vLabelPx.toFixed(1)}px;stroke-width:${(vLabelPx * 0.28).toFixed(1)}px`}
+                    >к</text
+                  >
+                {/if}
+              </svg>
+            </div>
+            <div class="plan-zoom" aria-label="Масштаб плана">
+              <button class="zbtn" aria-label="Уменьшить план" onclick={() => zoomBy(0.8)}>−</button>
+              <button class="zbtn" aria-label="Увеличить план" onclick={() => zoomBy(1.25)}>+</button>
+              <button class="zbtn wide" onclick={resetView}>Весь план</button>
+            </div>
+            <span class="zlabel">{Math.round(zoom * 100)}%</span>
+          </div>
+        </div>
+
+        <div class="s5-side">
+          <div class="seg5" role="group" aria-label="Как задать точки">
+            <button
+              class={(viewCfg.mode ?? "objects") === "objects" ? "tool active" : "tool"}
+              onclick={() => setView({ mode: "objects" })}>Объекты</button
+            >
+            <button
+              class={viewCfg.mode === "meters" ? "tool active" : "tool"}
+              onclick={() => setView({ mode: "meters", fromObjId: undefined, toObjId: undefined })}>Метры</button
+            >
+            <button
+              class={viewCfg.mode === "compass" ? "tool active" : "tool"}
+              onclick={() => setView({ mode: "compass", compass: viewCfg.compass ?? "S>N" })}>Стороны света</button
+            >
+          </div>
+
+          {#if (viewCfg.mode ?? "objects") === "objects"}
+            <label class="vp-field">
+              <span class="muted">От</span>
+              <select value={viewCfg.fromObjId ?? ""} onchange={(e) => pickObj("from", e.currentTarget.value)}>
+                <option value="">— своя точка —</option>
+                {#each objects as o, i (o.id)}
+                  <option value={o.id}>{objLabel(o, i)}</option>
+                {/each}
+              </select>
+            </label>
+            <label class="vp-field">
+              <span class="muted">К</span>
+              <select value={viewCfg.toObjId ?? ""} onchange={(e) => pickObj("to", e.currentTarget.value)}>
+                <option value="">— своя точка —</option>
+                {#each objects as o, i (o.id)}
+                  <option value={o.id}>{objLabel(o, i)}</option>
+                {/each}
+              </select>
+            </label>
+            <div class="h-row">
+              <span class="muted">Отступ глаза от края</span>
+              <div class="stepper">
+                <button class="zbtn" aria-label="Меньше отступ" onclick={() => bumpOffset(-0.1)}>−</button>
+                <span class="h-val">{fmt(viewCfg.offsetM ?? OFFSET_DEFAULT)} м</span>
+                <button class="zbtn" aria-label="Больше отступ" onclick={() => bumpOffset(0.1)}>+</button>
+              </div>
+            </div>
+          {:else if viewCfg.mode === "meters"}
+            <div class="m-grid">
+              <label class="vp-field">
+                <span class="muted">От · x, м</span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  value={(Math.round(vpts.from.x * 100) / 100).toString().replace(".", ",")}
+                  onchange={(e) => setMeters("from", "x", e.currentTarget.value)}
+                />
+              </label>
+              <label class="vp-field">
+                <span class="muted">От · y, м</span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  value={(Math.round(vpts.from.y * 100) / 100).toString().replace(".", ",")}
+                  onchange={(e) => setMeters("from", "y", e.currentTarget.value)}
+                />
+              </label>
+              <label class="vp-field">
+                <span class="muted">К · x, м</span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  value={(Math.round(vpts.to.x * 100) / 100).toString().replace(".", ",")}
+                  onchange={(e) => setMeters("to", "x", e.currentTarget.value)}
+                />
+              </label>
+              <label class="vp-field">
+                <span class="muted">К · y, м</span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  value={(Math.round(vpts.to.y * 100) / 100).toString().replace(".", ",")}
+                  onchange={(e) => setMeters("to", "y", e.currentTarget.value)}
+                />
+              </label>
+            </div>
+          {:else}
+            <label class="vp-field">
+              <span class="muted">Направление взгляда</span>
+              <select
+                value={viewCfg.compass ?? "S>N"}
+                onchange={(e) => setView({ compass: e.currentTarget.value as ViewConfig["compass"] })}
+              >
+                {#each COMPASS_OPTIONS as c (c.id)}
+                  <option value={c.id}>{c.label}</option>
+                {/each}
+              </select>
+            </label>
+            <p class="muted small">Глаз ставится на край участка; точку можно перетащить на плане.</p>
+          {/if}
+
+          {#if insideEye}
+            <div class="warn-box">
+              <span
+                >Глаз внутри объекта «{insideEye.name ??
+                  typeInfo(insideEye.type ?? defaultTypeFor(insideEye)).label}».</span
+              >
+              <button class="btn small" onclick={moveEyeOut}>Сдвинуть точку</button>
+            </div>
+          {/if}
+          {#if tooFar}
+            <div class="warn-box">
+              <span>Цель дальше глубины: {fmt(vdist)} м при {viewCfg.depthM} м.</span>
+              <button class="btn small" onclick={raiseDepth} disabled={vdist > DEPTH_MAX}
+                >Увеличить до {Math.min(DEPTH_MAX, Math.ceil(vdist))} м</button
+              >
+            </div>
+          {/if}
+
+          <div class="card s5-card">
+            <div class="h-row">
+              <span>Глубина отрисовки</span>
+              <strong>{viewCfg.depthM} м</strong>
+            </div>
+            <input
+              class="range"
+              type="range"
+              min={DEPTH_MIN}
+              max={DEPTH_MAX}
+              step="1"
+              value={viewCfg.depthM}
+              aria-label="Глубина отрисовки"
+              oninput={(e) => setDepthValue(e.currentTarget.value)}
+            />
+            <div class="h-row">
+              <span class="muted">До {toLabel}</span>
+              <span>{fmt(vdist)} м</span>
+            </div>
+            <div class="seg5" role="group" aria-label="Возраст посадок">
+              <button
+                class={viewCfg.age === "now" ? "tool active" : "tool"}
+                onclick={() => setView({ age: "now" })}>Сейчас</button
+              >
+              <button
+                class={viewCfg.age === "adult" ? "tool active" : "tool"}
+                onclick={() => setView({ age: "adult" })}>Взрослые</button
+              >
+            </div>
+          </div>
+
+          <button class="btn primary block" onclick={next}>Построить</button>
+        </div>
+      </div>
+    {:else}
+      <div class="card notice">Сначала задайте типы и высоты на шаге 4.</div>
+    {/if}
   {:else}
     <div class="card soon">
       <h2>Шаг {step} — впереди</h2>
@@ -2340,6 +2724,42 @@
   .review { margin-bottom: 12px; display: grid; gap: 10px; }
   .screen.wide { max-width: 1080px; }
   .s4-grid { display: block; }
+  .s5-grid { display: block; }
+  .s5-side { display: grid; gap: 10px; }
+  .seg5 { display: flex; gap: 6px; }
+  .seg5 .tool { flex: 1; min-height: 40px; font-size: 13px; padding: 0 8px; }
+  .vp-field { display: grid; gap: 4px; }
+  .vp-field select, .vp-field input {
+    min-height: 40px; border: 1px solid var(--line); border-radius: 12px; background: #fff;
+    padding: 0 10px; font: inherit; width: 100%;
+  }
+  .m-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .warn-box {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between;
+    padding: 10px 12px; border-radius: 12px; background: #fff4e5; border: 1px solid #f0c48a;
+    font-size: 13px;
+  }
+  .warn-box .btn { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .s5-card { display: grid; gap: 8px; padding: 12px; border-radius: 14px; }
+  .range { width: 100%; accent-color: var(--accent); }
+  .small { font-size: 12px; }
+  .plan-wrap svg circle.t5, .plan-wrap svg polygon.t5 {
+    fill: var(--c); fill-opacity: 0.22; stroke: var(--c); stroke-width: 2; vector-effect: non-scaling-stroke;
+  }
+  .plan-wrap svg .sector {
+    fill: rgba(58, 124, 165, 0.16); stroke: rgba(58, 124, 165, 0.5); stroke-width: 1.4;
+    vector-effect: non-scaling-stroke;
+  }
+  .plan-wrap svg .ray { stroke: rgba(29, 78, 216, 0.75); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg .axis5 {
+    stroke: #1d4ed8; stroke-width: 1.5; vector-effect: non-scaling-stroke; opacity: 0.75;
+  }
+  .plan-wrap svg .pt-from { fill: #1d4ed8; stroke: #fff; stroke-width: 2; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg .pt-to { fill: #fff; stroke: #1d4ed8; stroke-width: 2.4; vector-effect: non-scaling-stroke; }
+  .plan-wrap svg .pt-to-in { fill: #1d4ed8; }
+  .plan-wrap svg .pt-label {
+    fill: #1d4ed8; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-linejoin: round;
+  }
   .s4-side { display: contents; }
   .s4-table { display: none; }
   .s4-panel {
@@ -2387,6 +2807,7 @@
   .lg-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
   @media (min-width: 900px) {
     .s4-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .s5-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
     .s4-side { display: grid; gap: 12px; }
     .s4-table { display: block; }
     .s4-panel { position: static; max-height: none; box-shadow: none; margin: 0; }

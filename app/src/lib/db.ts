@@ -85,6 +85,32 @@ export interface PlanObject {
   confidence: number;
 }
 
+/** Точка на плане, метры от начала сетки (x — вправо, y — вниз) */
+export interface ViewPoint {
+  x: number;
+  y: number;
+}
+
+export interface ViewConfig {
+  /** точка «от» (глаз), метры */
+  from: ViewPoint;
+  /** точка «к» (цель), метры */
+  to: ViewPoint;
+  /** глубина отрисовки, метры (5…60) */
+  depthM: number;
+  /** возраст посадок: сейчас или взрослые */
+  age: "now" | "adult";
+  /** как задаются точки */
+  mode?: "objects" | "meters" | "compass";
+  /** объекты-привязки */
+  fromObjId?: string;
+  toObjId?: string;
+  /** отступ глаза от края объекта, метры */
+  offsetM?: number;
+  /** направление, если mode === "compass" */
+  compass?: "S>N" | "N>S" | "W>E" | "E>W";
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -101,6 +127,8 @@ export interface Project {
   scale?: ScaleInfo | null;
   /** распознанные объекты */
   objects?: PlanObject[] | null;
+  /** шаг 5: откуда смотрим */
+  view?: ViewConfig | null;
   createdAt: string;
   updatedAt: string;
 }
