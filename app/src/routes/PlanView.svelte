@@ -1572,8 +1572,9 @@
       <span class="muted">Шаг {step} из 7</span>
       <h1>{titles[step] ?? ""}</h1>
     </div>
+    <button class="icon-btn" aria-label="О приложении" onclick={() => go("#/about")}>?</button>
     <button
-      class="icon-btn next"
+      class="icon-btn"
       onclick={next}
       disabled={!canNext}
       aria-label={step === 7 ? "Готово" : "Дальше"}
@@ -2243,6 +2244,7 @@
     width: 44px; height: 44px; flex: none;
     border-radius: 50%; border: 1px solid var(--line); background: var(--surface);
     font-size: 20px; line-height: 1; cursor: pointer; color: var(--ink);
+    display: grid; place-items: center; padding: 0;
   }
   .progress { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 14px 0 18px; }
   .progress span { height: 4px; border-radius: 2px; background: var(--line); }
@@ -2389,11 +2391,8 @@
   .obj-link.cur { background: rgba(47, 93, 58, 0.12); }
   .stat-warn { color: var(--warn); }
   .s4-hint { margin: 8px 4px 0; font-size: 13px; }
-  .icon-btn.next {
-    background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
-    display: grid; place-items: center; padding: 0;
-  }
-  .icon-btn.next:disabled { opacity: 0.45; cursor: default; }
+  .icon-btn svg { vertical-align: middle; }
+  .icon-btn:disabled { opacity: 0.45; cursor: default; }
   .s4-empty { display: grid; gap: 8px; justify-items: start; margin-top: 8px; }
   .s4-empty .btn { min-height: 44px; padding: 0 14px; font-size: 14px; }
   .screen { padding-bottom: 40px; }

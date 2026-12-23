@@ -7,7 +7,7 @@ export const store = $state({
 });
 
 export interface Route {
-  name: "plans" | "plan";
+  name: "plans" | "plan" | "about";
   id?: string;
   step?: number;
 }
@@ -15,6 +15,7 @@ export interface Route {
 export function parseRoute(): Route {
   const h = location.hash.replace(/^#\/?/, "");
   const parts = h.split("/").filter(Boolean);
+  if (parts[0] === "about") return { name: "about" };
   if (parts[0] === "plan" && parts[1]) {
     const step = Number(parts[3]);
     return { name: "plan", id: parts[1], step: Number.isFinite(step) && step > 0 ? step : 1 };

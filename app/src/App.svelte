@@ -4,6 +4,7 @@
   import { toasts } from "./lib/toast.svelte";
   import Plans from "./routes/Plans.svelte";
   import PlanView from "./routes/PlanView.svelte";
+  import About from "./routes/About.svelte";
 
   let route = $state<Route>(parseRoute());
 
@@ -23,6 +24,8 @@
 
 {#if !store.ready}
   <div class="boot">Загружаю…</div>
+{:else if route.name === "about"}
+  <About />
 {:else if route.name === "plan" && route.id}
   <PlanView id={route.id} step={route.step ?? 1} />
 {:else}

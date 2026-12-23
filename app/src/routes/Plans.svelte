@@ -50,6 +50,7 @@
       {/each}
     </div>
   {/if}
+  <a class="about-link muted" href="#/about">О приложении · версия {__APP_VERSION__}</a>
 </div>
 
 <div class="bottom-bar">
@@ -69,5 +70,6 @@
   }
   .thumb img { width: 100%; height: 100%; object-fit: cover; }
   .meta { display: grid; gap: 4px; }
+  .about-link { display: inline-block; margin-top: 22px; text-decoration: none; font-size: 12px; }
   .meta strong { font-size: 16px; }
 </style>
