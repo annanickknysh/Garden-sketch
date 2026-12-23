@@ -287,7 +287,7 @@ export function buildScene(
       const lo = baseCS.map((q) => dsToScreen(q, 0, cam));
       const hp = hull(lo.concat([{ x: apex.u, y: apex.v }]));
       if (hp.length < 3) continue;
-      pushFace({ id: o.id, kind: "volume", pts: hp, fill: "#fff", stroke: "#2c2c2c", d: near, order: 1 });
+      pushFace({ id: o.id, kind: "volume", pts: hp, fill: "#f1f1f1", stroke: "#4a4a4a", d: near, order: 1 });
       continue;
     }
 
@@ -303,8 +303,8 @@ export function buildScene(
           id: o.id,
           kind: "volume",
           pts: hull(lo.concat(hi)),
-          fill: "#fff",
-          stroke: "#2c2c2c",
+          fill: "#f1f1f1",
+          stroke: "#4a4a4a",
           d: near,
           order: 1,
         });
@@ -315,8 +315,8 @@ export function buildScene(
           id: o.id,
           kind: "volume",
           pts: crown.pts,
-          fill: "#fff",
-          stroke: "#2c2c2c",
+          fill: "#f1f1f1",
+          stroke: "#4a4a4a",
           lines: crown.lines,
           d: near,
           order: 1,
@@ -331,8 +331,8 @@ export function buildScene(
         id: o.id,
         kind: "volume",
         pts: f.pts,
-        fill: "#fff",
-        stroke: "#2c2c2c",
+        fill: "#f1f1f1",
+        stroke: "#4a4a4a",
         lines: f.lines,
         d: near,
         order: 1,

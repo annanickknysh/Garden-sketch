@@ -2858,7 +2858,7 @@
                 points={f.pts.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(" ")}
                 fill={f.fill}
                 stroke={f.id === s6sel ? "#3f7a4e" : f.stroke}
-                stroke-width={f.id === s6sel ? 2.6 : 1.6}
+                stroke-width={f.id === s6sel ? 1.9 : 1.05}
                 stroke-linejoin="round"
                 vector-effect="non-scaling-stroke"
               />
@@ -2868,10 +2868,10 @@
                     points={ln.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(" ")}
                     fill="none"
                     stroke={f.stroke}
-                    stroke-width="1.2"
+                    stroke-width="0.75"
                     stroke-linejoin="round"
                     vector-effect="non-scaling-stroke"
-                    opacity="0.7"
+                    opacity="0.55"
                   />
                 {/each}
               {/if}
