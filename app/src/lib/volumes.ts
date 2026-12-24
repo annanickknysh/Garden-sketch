@@ -24,7 +24,7 @@ export type Pt = { x: number; y: number };
 
 export interface S6Face {
   id: string;
-  kind: "ground" | "volume";
+  kind: "ground" | "platform" | "volume";
   pts: Pt[];
   fill: string;
   stroke: string;
@@ -34,6 +34,8 @@ export interface S6Face {
   d: number;
   /** порядок отрисовки: меньше — раньше */
   order: number;
+  /** только для попадания пальцем, не рисуется */
+  pick?: boolean;
 }
 
 export interface S6Big {
@@ -176,6 +178,75 @@ function clipDS(poly: DS[], minD: number, maxD: number): DS[] {
   return pts;
 }
 
+type P3 = { d: number; s: number; z: number };
+
+/** плоскость стены (z — высота) в пространстве камеры, обрезанная по ближней плоскости */
+function clipWall(cs: P3[], minD: number): P3[] {
+  const out: P3[] = [];
+  for (let i = 0; i < cs.length; i++) {
+    const a = cs[i]!;
+    const b = cs[(i + 1) % cs.length]!;
+    const inA = a.d >= minD;
+    const inB = b.d >= minD;
+    if (inA) out.push(a);
+    if (inA !== inB) {
+      const tt = (minD - a.d) / (b.d - a.d);
+      out.push({ d: minD, s: a.s + (b.s - a.s) * tt, z: a.z + (b.z - a.z) * tt });
+    }
+  }
+  return out;
+}
+
+export interface WallSeg {
+  pts: Pt[];
+  lines: Pt[][];
+  d: number;
+}
+
+/**
+ * Длинные стены разбиваются на участки (Т-6.2): у каждого участка своя
+ * дальность, поэтому куст перед дальним концом стены не оказывается за ней.
+ * Возвращает заливку участка и линии (верх, низ, угол в начале стены).
+ */
+export function wallSegments(polyW: Pt[], h: number, cam: Camera, eyeW: Pt): WallSeg[] {
+  const SEG = 1.5;
+  const out: WallSeg[] = [];
+  for (let i = 0; i < polyW.length; i++) {
+    const a = polyW[i]!;
+    const b = polyW[(i + 1) % polyW.length]!;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 1e-6) continue;
+    const n = Math.max(1, Math.ceil(len / SEG));
+    for (let j = 0; j < n; j++) {
+      const t0 = j / n;
+      const t1 = (j + 1) / n;
+      const p0 = { x: a.x + (b.x - a.x) * t0, y: a.y + (b.y - a.y) * t0 };
+      const p1 = { x: a.x + (b.x - a.x) * t1, y: a.y + (b.y - a.y) * t1 };
+      const P = (pt: { x: number; y: number }, z: number): P3 => {
+        const c = toCameraSpace({ x: pt.x, y: pt.y, z }, cam);
+        return { d: c.d, s: c.s, z };
+      };
+      const cs = [P(p0, 0), P(p1, 0), P(p1, h), P(p0, h)];
+      const clipped = clipWall(cs, NEAR);
+      if (clipped.length < 3) continue;
+      const pts = clipped.map((q) => dsToScreen(q, q.z, cam));
+      const lines: Pt[][] = [];
+      // линии — только если участок целиком перед глазом (иначе координаты огромные)
+      if (cs.every((q) => q.d > NEAR)) {
+        const b0 = dsToScreen(cs[0]!, 0, cam);
+        const b1 = dsToScreen(cs[1]!, 0, cam);
+        const t1p = dsToScreen(cs[2]!, h, cam);
+        const t0p = dsToScreen(cs[3]!, h, cam);
+        lines.push([t0p, t1p], [b0, b1]);
+        if (j === 0) lines.push([b0, t0p]); // угол — один раз, в начале ребра
+      }
+      const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
+      out.push({ pts, lines, d: Math.hypot(mid.x - eyeW.x, mid.y - eyeW.y) });
+    }
+  }
+  return out;
+}
+
 function groundFill(type: string): string {
   switch (type) {
     case "grass":
@@ -279,6 +350,35 @@ export function buildScene(
       if (hp.length < 3) return null;
       return { pts: hp, lines: [[...hi, hi[0]!]] };
     };
+
+    if (isPoly) {
+      // стены по участкам (Т-6.2, С-1…С-5): каждая часть сортируется сама
+      const segs = wallSegments(polyW, h, cam, wf);
+      const low = h <= 0.45;
+      const kind = low ? "platform" : "volume";
+      // полный силуэт — только чтобы правильно посчитать долю кадра и попадание
+      const full = hullOf(0, h);
+      if (full) {
+        const b = bbox(full.pts);
+        const share = Math.min(1, b.area / (width * height));
+        const cur = cover.get(o.id);
+        if (!low && (!cur || share > cur.share)) cover.set(o.id, { share, label });
+        faces.push({ id: o.id, kind, pts: full.pts, fill: "none", stroke: "none", d: near, order: low ? 0.9 : 0.95, pick: true });
+      }
+      for (const sg of segs) {
+        faces.push({
+          id: o.id,
+          kind,
+          pts: sg.pts,
+          fill: "#f1f1f1",
+          stroke: "none",
+          lines: sg.lines,
+          d: sg.d,
+          order: low ? 0.5 : 1,
+        });
+      }
+      continue;
+    }
 
     if (type === "conifer") {
       // конус: кольцо основания + вершина

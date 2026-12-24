@@ -377,7 +377,12 @@ export function buildVolumesSvg(objects: PlanObject[], view: ViewConfig, opts: S
   const sc = buildScene(objects, view, { eyeHeight: opts.eyeHeight, fov: opts.fov, width: W, height: H });
   let body = `<line x1="0" y1="${sc.horizon.toFixed(1)}" x2="${W}" y2="${sc.horizon.toFixed(1)}" stroke="#d9d4c7" stroke-width="${(1 * k).toFixed(2)}" stroke-dasharray="${(6 * k).toFixed(1)} ${(6 * k).toFixed(1)}"/>`;
   for (const f of sc.faces) {
-    body += `<polygon points="${ptsStr(f.pts)}" fill="${f.fill}" stroke="${f.stroke}" stroke-width="${(1.05 * k).toFixed(2)}" stroke-linejoin="round"/>`;
+    if (f.pick) continue;
+    if (f.stroke === "none") {
+      body += `<polygon points="${ptsStr(f.pts)}" fill="${f.fill}" stroke="${f.fill}" stroke-width="${(0.6 * k).toFixed(2)}" stroke-linejoin="round"/>`;
+    } else {
+      body += `<polygon points="${ptsStr(f.pts)}" fill="${f.fill}" stroke="${f.stroke}" stroke-width="${(1.05 * k).toFixed(2)}" stroke-linejoin="round"/>`;
+    }
     if (f.lines) {
       for (const ln of f.lines) {
         body += `<polyline points="${ptsStr(ln)}" fill="none" stroke="${f.stroke}" stroke-width="${(0.75 * k).toFixed(2)}" stroke-linejoin="round" opacity="0.55"/>`;
