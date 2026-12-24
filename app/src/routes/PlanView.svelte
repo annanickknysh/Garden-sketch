@@ -30,6 +30,7 @@
   import { downloadBlob, exportPlanZip, markBackup, safeFileName } from "../lib/transfer";
   import { stepHelp } from "../lib/help";
   import ProcreateHelp from "../lib/ProcreateHelp.svelte";
+  import { detectRaster } from "../lib/detect";
   import CropDialog from "../lib/CropDialog.svelte";
   import {
     COMPASS_OPTIONS,
@@ -337,10 +338,12 @@
     const mpp = mppV;
     const objects: PlanObject[] = [];
     const raster = project.rasters.find((r) => r.kind === "plants") ?? project.rasters[0];
+    let detP: Awaited<ReturnType<typeof detectRaster>> | null = null;
     if (raster) {
       const idata = await rasterPixels(raster.dataUrl);
-      const found = detectRings(idata);
-      const groups = groupConcentric(found);
+      detP = await detectRaster(idata, mppV); // Н-2: в воркере
+      const found = detP.found;
+      const groups = detP.groups;
       for (const grp of groups) {
         objects.push({
           id: crypto.randomUUID(),
@@ -357,7 +360,7 @@
         });
       }
       // незамкнутые кольца: контур с просветом и точкой в центре — предложение
-      const open = detectOpenRings(idata).filter(
+      const open = detP.open.filter(
         (o) =>
           !found.some(
             (c) =>
@@ -379,7 +382,7 @@
         });
       }
       // Т-4.2: чёрный круг — чан (тип предлагается, высота подтверждается)
-      const blacks = detectBlackRings(idata).filter(
+      const blacks = detP.black.filter(
         (b) =>
           !found.some(
             (c) => Math.hypot(c.x - b.x, c.y - b.y) < Math.max(c.diameterPx, b.diameterPx) * 0.5,
@@ -414,6 +417,7 @@
       const al = other && raster && project.align ? project.align : null;
       const k = al?.k ?? 1;
       const mppS = mppV * k;
+      const detS = source === raster && detP ? detP : await detectRaster(sdata, mppS);
       const mapPt = (pt: { x: number; y: number }) =>
         al
           ? { x: (pt.x - al.ax2) * al.k + al.ax1, y: (pt.y - al.ay2) * al.k + al.ay1 }
@@ -456,9 +460,9 @@
           confidence: s.confidence,
         };
       };
-      for (const s of detectWater(sdata)) objects.push(shapeObj(s, "pond"));
-      for (const s of detectPaths(sdata)) objects.push(shapeObj(s, "path"));
-      for (const s of detectBuildings(sdata, { mpp: mppS })) {
+      for (const s of detS.water) objects.push(shapeObj(s, "pond"));
+      for (const s of detS.paths) objects.push(shapeObj(s, "path"));
+      for (const s of detS.buildings) {
         const poly = s.polygon.map(mapPt);
         const c = centerOf(poly);
         objects.push({
@@ -743,8 +747,9 @@
     const oy = grid.offsetY;
     const objects: PlanObject[] = [];
     const idata = await rasterPixels(raster.dataUrl);
-    const found = detectRings(idata);
-    const groups = groupConcentric(found);
+    const det = await detectRaster(idata, mppV);
+    const found = det.found;
+    const groups = det.groups;
     for (const grp of groups) {
       objects.push({
         id: crypto.randomUUID(),
@@ -760,7 +765,7 @@
         confidence: grp.outer.confidence,
       });
     }
-    const open = detectOpenRings(idata).filter(
+    const open = det.open.filter(
       (o) =>
         !found.some(
           (c) =>
@@ -797,9 +802,29 @@
       areaM2: s.areaPx * mppV * mppV,
       confidence: s.confidence,
     });
-    for (const s of detectWater(idata)) objects.push(shapeObj(s, "pond"));
-    for (const s of detectPaths(idata)) objects.push(shapeObj(s, "path"));
-    for (const s of detectBuildings(idata, { mpp: mppV })) {
+    for (const s of det.water) objects.push(shapeObj(s, "pond"));
+    for (const s of det.paths) objects.push(shapeObj(s, "path"));
+    for (const b of det.black.filter(
+      (b) => !found.some((c) => Math.hypot(c.x - b.x, c.y - b.y) < Math.max(c.diameterPx, b.diameterPx) * 0.5),
+    )) {
+      // чёрный круг на новом рисунке — тоже чан; внутри здания отбрасывается ниже
+      objects.push({
+        id: crypto.randomUUID(),
+        kind: "plant",
+        type: "tub",
+        drawingId: defaultDrawingId("tub"),
+        heightM: 1.1,
+        heightConfirmed: false,
+        cxPx: b.x,
+        cyPx: b.y,
+        diameterPx: b.diameterPx,
+        cxM: (b.x - ox) * mppV,
+        cyM: (b.y - oy) * mppV,
+        diameterM: b.diameterPx * mppV,
+        confidence: b.confidence,
+      });
+    }
+    for (const s of det.buildings) {
       objects.push({
         id: crypto.randomUUID(),
         kind: "building",
@@ -1624,6 +1649,7 @@
 
   // ---------- шаг 5: откуда смотрим ----------
   let vdrag = $state<ViewConfig | null>(null);
+  let loupe = $state<{ cx: number; cy: number; px: number; py: number; z: number } | null>(null);
   let draft5 = $state<{
     from?: ViewPoint;
     to?: ViewPoint;
@@ -2394,6 +2420,16 @@
     }
   }
 
+  /** UX-4: лупа над пальцем при перетаскивании точки */
+  function showLoupe(e: PointerEvent, px: number, py: number) {
+    if (!gridRaster) return;
+    const el = e.currentTarget as SVGSVGElement;
+    const r = el.getBoundingClientRect();
+    if (!(r.width > 0)) return;
+    const z = (r.width / gridRaster.width) * 2.4;
+    loupe = { cx: e.clientX, cy: e.clientY, px, py, z };
+  }
+
   function onPlanPointerMove(e: PointerEvent) {
     if (activePointers.has(e.pointerId)) activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (gesture?.kind === "pinch") {
@@ -2431,6 +2467,7 @@
         dragMode === "vfrom"
           ? { ...vdrag, from: m, fromObjId: undefined }
           : { ...vdrag, to: m, toObjId: undefined };
+      showLoupe(e, pt.x, pt.y);
       return;
     }
     if (!dragMode || !selectedId || !project) return;
@@ -2452,6 +2489,7 @@
             }
           : o,
       );
+      showLoupe(e, pt.x, pt.y);
       return;
     }
     if (dragMode === "shape" && dragInfo) {
@@ -2476,6 +2514,7 @@
             }
           : o,
       );
+      showLoupe(e, pt.x, pt.y);
       return;
     }
     if (dragMode === "vertex" && dragVertex >= 0) {
@@ -2542,6 +2581,7 @@
   }
 
   async function onPlanPointerUp(e: PointerEvent) {
+    loupe = null;
     activePointers.delete(e.pointerId);
     try {
       (e.currentTarget as SVGSVGElement).releasePointerCapture(e.pointerId);
@@ -4311,6 +4351,20 @@
     <CropDialog raster={cropRaster} onCancel={() => (cropKind = null)} onApply={applyCrop} />
   {/if}
 
+  {#if loupe && gridRaster}
+    <div
+      class="loupe"
+      style={`left:${loupe.cx}px; top:${loupe.cy - 104}px`}
+      aria-hidden="true"
+    >
+      <div
+        class="loupe-img"
+        style={`background-image:url(${gridRaster.dataUrl}); background-size:${(gridRaster.width * loupe.z).toFixed(1)}px ${(gridRaster.height * loupe.z).toFixed(1)}px; background-position:${(64 - loupe.px * loupe.z).toFixed(1)}px ${(64 - loupe.py * loupe.z).toFixed(1)}px`}
+      ></div>
+      <span class="loupe-cross"></span>
+    </div>
+  {/if}
+
   {#if fs7 && pic7}
     <div class="fs7" role="dialog" aria-modal="true" aria-label="Скетч на весь экран">
       <button class="btn small fs7-close" onclick={() => (fs7 = false)}>Закрыть</button>
@@ -4584,6 +4638,16 @@
     border-radius: 18px 18px 0 0; padding: 14px 14px calc(16px + env(safe-area-inset-bottom));
     display: grid; gap: 10px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
     scrollbar-width: thin;
+  }
+  .loupe {
+    position: fixed; width: 132px; height: 132px; border-radius: 50%; overflow: hidden; z-index: 65;
+    transform: translate(-50%, -50%); border: 2px solid var(--accent); background: #fff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); pointer-events: none;
+  }
+  .loupe-img { width: 100%; height: 100%; background-repeat: no-repeat; }
+  .loupe-cross {
+    position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; transform: translate(-50%, -50%);
+    border: 1px solid var(--accent); border-radius: 50%;
   }
   .fs7 {
     position: fixed; inset: 0; z-index: 70; background: #ffffff; display: grid; place-items: center;
