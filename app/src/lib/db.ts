@@ -23,6 +23,18 @@ export interface GridInfo {
   confidence: number;
 }
 
+/** Совмещение второго снимка с снимком растений: x1 = (x2 - ax2) * k + ax1 */
+export interface RasterAlign {
+  /** масштаб: пикселей снимка растений на пиксель второго снимка */
+  k: number;
+  /** общая точка на снимке растений, px */
+  ax1: number;
+  ay1: number;
+  /** та же точка на втором снимке, px */
+  ax2: number;
+  ay2: number;
+}
+
 /** Масштаб по двум точкам, когда сетки нет */
 export interface ScaleInfo {
   /** метров на пиксель снимка */
@@ -139,6 +151,10 @@ export interface Project {
   northDeg: number;
   /** найденная сетка снимка */
   grid?: GridInfo | null;
+  /** сетка второго снимка (для совмещения) */
+  otherGrid?: GridInfo | null;
+  /** как второй снимок переводится в координаты снимка растений */
+  align?: RasterAlign | null;
   /** масштаб по двум точкам, если сетки нет */
   scale?: ScaleInfo | null;
   /** распознанные объекты */

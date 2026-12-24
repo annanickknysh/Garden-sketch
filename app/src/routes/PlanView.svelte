@@ -116,6 +116,12 @@
   let scaleMode = $state(false);
   let scalePts = $state<{ x: number; y: number }[]>([]);
   let scaleDistM = $state(10);
+  let alignBusy = $state(false);
+  let alignChecked = $state(false);
+  let needAlign = $state(false);
+  let alignStage = $state<"none" | "plants" | "other">("none");
+  let alignP1 = $state<{ x: number; y: number } | null>(null);
+  let alignP2 = $state<{ x: number; y: number } | null>(null);
 
   function readAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -152,7 +158,12 @@
       gridDone = false;
       ringsError = "";
       ringsDone = false;
-      await saveCurrent({ rasters, grid: null, scale: null });
+      await saveCurrent({ rasters, grid: null, scale: null, otherGrid: null, align: null });
+      alignChecked = false;
+      needAlign = false;
+      alignStage = "none";
+      alignP1 = null;
+      alignP2 = null;
       toast(kind === "plants" ? "Снимок растений добавлен" : "Снимок зданий и дорожек добавлен");
     } catch (err) {
       toast("Не удалось прочитать файл");
@@ -276,40 +287,75 @@
       }
     }
 
+    // Пруды, дорожки и здания: со второго снимка, а если его нет — с того же
+    // общего снимка (Т-1.1, Э-2). Второй снимок переводится в координаты
+    // снимка растений по общей точке (Т-1.3).
     const other = project.rasters.find((r) => r.kind === "other");
-    if (other) {
-      const odata = await rasterPixels(other.dataUrl);
-      const shapeObj = (s: ShapeRegion, kind: "pond" | "path"): PlanObject => ({
-        id: crypto.randomUUID(),
-        kind,
-        cxPx: s.centroid.x,
-        cyPx: s.centroid.y,
-        diameterPx: 0,
-        cxM: (s.centroid.x - ox) * mpp,
-        cyM: (s.centroid.y - oy) * mpp,
-        diameterM: 0,
-        polygonPx: s.polygon,
-        polygonM: s.polygon.map((pt) => ({ x: (pt.x - ox) * mpp, y: (pt.y - oy) * mpp })),
-        widthPx: s.widthPx,
-        widthM: s.widthPx * mpp,
-        areaM2: s.areaPx * mpp * mpp,
-        confidence: s.confidence,
-      });
-      for (const s of detectWater(odata)) objects.push(shapeObj(s, "pond"));
-      for (const s of detectPaths(odata)) objects.push(shapeObj(s, "path"));
-      for (const s of detectBuildings(odata, { mpp: mppV })) {
+    const source = other ?? raster;
+    if (source) {
+      const sdata = await rasterPixels(source.dataUrl);
+      const al = other && raster && project.align ? project.align : null;
+      const k = al?.k ?? 1;
+      const mppS = mppV * k;
+      const mapPt = (pt: { x: number; y: number }) =>
+        al
+          ? { x: (pt.x - al.ax2) * al.k + al.ax1, y: (pt.y - al.ay2) * al.k + al.ay1 }
+          : pt;
+      const ringArea = (poly: { x: number; y: number }[]) => {
+        let s = 0;
+        for (let i = 0; i < poly.length; i++) {
+          const a = poly[i]!;
+          const b = poly[(i + 1) % poly.length]!;
+          s += a.x * b.y - b.x * a.y;
+        }
+        return Math.abs(s) / 2;
+      };
+      const centerOf = (poly: { x: number; y: number }[]) => {
+        let x = 0;
+        let y = 0;
+        for (const pt of poly) {
+          x += pt.x;
+          y += pt.y;
+        }
+        return { x: x / poly.length, y: y / poly.length };
+      };
+      const shapeObj = (s: ShapeRegion, kind: "pond" | "path"): PlanObject => {
+        const poly = s.polygon.map(mapPt);
+        const c = centerOf(poly);
+        return {
+          id: crypto.randomUUID(),
+          kind,
+          cxPx: c.x,
+          cyPx: c.y,
+          diameterPx: 0,
+          cxM: (c.x - ox) * mpp,
+          cyM: (c.y - oy) * mpp,
+          diameterM: 0,
+          polygonPx: poly,
+          polygonM: poly.map((pt) => ({ x: (pt.x - ox) * mpp, y: (pt.y - oy) * mpp })),
+          widthPx: s.widthPx * k,
+          widthM: s.widthPx * k * mpp,
+          areaM2: ringArea(poly) * mpp * mpp,
+          confidence: s.confidence,
+        };
+      };
+      for (const s of detectWater(sdata)) objects.push(shapeObj(s, "pond"));
+      for (const s of detectPaths(sdata)) objects.push(shapeObj(s, "path"));
+      for (const s of detectBuildings(sdata, { mpp: mppS })) {
+        const poly = s.polygon.map(mapPt);
+        const c = centerOf(poly);
         objects.push({
           id: crypto.randomUUID(),
           kind: "building",
-          cxPx: s.centroid.x,
-          cyPx: s.centroid.y,
+          cxPx: c.x,
+          cyPx: c.y,
           diameterPx: 0,
-          cxM: (s.centroid.x - ox) * mpp,
-          cyM: (s.centroid.y - oy) * mpp,
+          cxM: (c.x - ox) * mpp,
+          cyM: (c.y - oy) * mpp,
           diameterM: 0,
-          polygonPx: s.polygon,
-          polygonM: s.polygon.map((pt) => ({ x: (pt.x - ox) * mpp, y: (pt.y - oy) * mpp })),
-          areaM2: s.areaPx * mpp * mpp,
+          polygonPx: poly,
+          polygonM: poly.map((pt) => ({ x: (pt.x - ox) * mpp, y: (pt.y - oy) * mpp })),
+          areaM2: ringArea(poly) * mpp * mpp,
           confidence: s.confidence,
         });
       }
@@ -375,7 +421,105 @@
     }
   }
 
+  async function gridOf(r: { dataUrl: string }) {
+    const data = await rasterPixels(r.dataUrl);
+    return detectGrid(data);
+  }
+
+  /** Совмещение двух снимков (Т-1.3): одинаковые по размеру и масштабу — без вопросов,
+   *  иначе просим общую точку. */
+  async function initAlign() {
+    if (!project || alignBusy || alignChecked) return;
+    alignBusy = true;
+    try {
+      const p = plants;
+      const o = other;
+      if (!p || !o) return;
+      const g1 = project.grid ?? (await gridOf(p));
+      const g2 = project.otherGrid ?? (await gridOf(o));
+      const patch: Record<string, unknown> = {};
+      if (!project.grid && g1) patch.grid = { kind: "plants", ...g1 };
+      if (!project.otherGrid && g2) patch.otherGrid = { kind: "other", ...g2 };
+      const same = p.width === o.width && p.height === o.height;
+      const close = g1 && g2 ? Math.abs(g1.cellPx - g2.cellPx) / g1.cellPx <= 0.01 : true;
+      if (same && close) {
+        patch.align = { k: 1, ax1: 0, ay1: 0, ax2: 0, ay2: 0 };
+        needAlign = false;
+      } else {
+        needAlign = true;
+        alignStage = "plants";
+      }
+      if (Object.keys(patch).length) await saveCurrent(patch);
+    } catch (err) {
+      console.error(err);
+    } finally {
+      alignBusy = false;
+      alignChecked = true;
+    }
+  }
+
+  function tapAlign(e: MouseEvent, which: "plants" | "other") {
+    const r = which === "plants" ? plants : other;
+    if (!r) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = Math.max(0, Math.min(r.width, ((e.clientX - rect.left) / rect.width) * r.width));
+    const y = Math.max(0, Math.min(r.height, ((e.clientY - rect.top) / rect.height) * r.height));
+    if (which === "plants") {
+      alignP1 = { x, y };
+      alignStage = "other";
+    } else {
+      alignP2 = { x, y };
+      void finishAlign();
+    }
+  }
+
+  async function finishAlign() {
+    if (!project || !alignP1 || !alignP2) return;
+    const g1 = project.grid;
+    const g2 = project.otherGrid;
+    const k = g1 && g2 ? g1.cellPx / g2.cellPx : 1;
+    await saveCurrent({
+      align: { k, ax1: alignP1.x, ay1: alignP1.y, ax2: alignP2.x, ay2: alignP2.y },
+    });
+    needAlign = false;
+    alignStage = "none";
+    alignChecked = true;
+    toast(
+      Math.abs(k - 1) < 0.01
+        ? "Снимки совмещены по общей точке"
+        : `Снимки совмещены, масштаб ${k.toFixed(2)}×`,
+    );
+  }
+
+  async function redoAlign() {
+    if (!project) return;
+    alignP1 = null;
+    alignP2 = null;
+    alignStage = "plants";
+    needAlign = true;
+    await saveCurrent({ align: null });
+  }
+
+  /** Снимки не совмещены, а размеры/масштаб разные — предупреждение на шаге 3. */
+  const misaligned = $derived.by(() => {
+    if (!project || !plants || !other) return false;
+    if (project.align) return false;
+    if (plants.width !== other.width || plants.height !== other.height) return true;
+    const g1 = project.grid;
+    const g2 = project.otherGrid;
+    return Boolean(g1 && g2 && Math.abs(g1.cellPx - g2.cellPx) / g1.cellPx > 0.01);
+  });
+
+  const showAlignCard = $derived(
+    Boolean(plants && other && (alignStage !== "none" || needAlign || misaligned)),
+  );
+
+  function alignDotStyle(pt: { x: number; y: number }, r: { width: number; height: number }) {
+    return `left:${((pt.x / r.width) * 100).toFixed(2)}%;top:${((pt.y / r.height) * 100).toFixed(2)}%`;
+  }
+
   $effect(() => {
+    if (step === 1 && project && plants && other && !project.align && !alignChecked && !alignBusy) void initAlign();
     if (step === 2 && project && !project.grid && !gridBusy && !gridDone) void ensureGrid();
     if (step === 3 && project && !project.objects && !ringsBusy && !ringsDone) void ensureRings();
   });
@@ -2167,6 +2311,10 @@
     <p class="muted">План не найден.</p>
   {:else if step === 1}
     <p class="lead">{project.name}</p>
+    <p class="muted">
+      Достаточно одного снимка: тогда растения, здания, пруды и дорожки ищутся на нём. Можно сделать
+      два снимка с одного места — растения, затем здания и дорожки.
+    </p>
 
     <label class="card slot">
       <span class="slot-title">Растения</span>
@@ -2191,6 +2339,58 @@
       {/if}
       <input type="file" accept="image/png,image/jpeg" onchange={(e) => pick(e, "other")} disabled={busy} />
     </label>
+
+    {#if showAlignCard && plants && other}
+      <div class="card align-card">
+        <strong>Совместить снимки</strong>
+        <p class="muted">
+          Снимки сняты с разным приближением или положением холста. Коснитесь на обоих одну и ту же
+          точку плана — например, угол клетки.
+        </p>
+        <div class="align-grid">
+          <div class="align-cell">
+            <span class="muted small">Снимок растений</span>
+            <div
+              class="align-pick"
+              role="button"
+              tabindex="0"
+              aria-label="Отметить точку на снимке растений"
+              onclick={(e) => tapAlign(e, "plants")}
+            >
+              <img src={plants.dataUrl} alt="Снимок растений" />
+              {#if alignP1}
+                <span class="align-dot" style={alignDotStyle(alignP1, plants)}></span>
+              {/if}
+            </div>
+          </div>
+          <div class="align-cell">
+            <span class="muted small">Здания и дорожки</span>
+            <div
+              class="align-pick"
+              role="button"
+              tabindex="0"
+              aria-label="Отметить ту же точку на снимке зданий и дорожек"
+              onclick={(e) => tapAlign(e, "other")}
+            >
+              <img src={other.dataUrl} alt="Снимок зданий и дорожек" />
+              {#if alignP2}
+                <span class="align-dot" style={alignDotStyle(alignP2, other)}></span>
+              {/if}
+            </div>
+          </div>
+        </div>
+        <p class="muted small">
+          {alignStage === "plants"
+            ? "1 · Коснитесь точки на снимке растений."
+            : alignStage === "other"
+              ? "2 · Теперь та же точка на снимке зданий и дорожек."
+              : ""}
+        </p>
+      </div>
+    {/if}
+    {#if project.align && plants && other && alignStage === "none"}
+      <button class="btn small" onclick={redoAlign}>Совместить снимки заново</button>
+    {/if}
 
     <details class="how card">
       <summary>Как снять план в Procreate</summary>
@@ -2343,6 +2543,15 @@
       <div class="card notice warn">{ringsError}</div>
     {:else if project.objects && gridRaster}
       <div class="stat-line">{project.name} · {shortSummary}</div>
+
+      {#if misaligned}
+        <div class="card notice warn">
+          Снимки сняты с разным приближением или сдвигом и не совмещены — здания и дорожки могут
+          оказаться не на месте. <button class="btn small" onclick={() => go(`#/plan/${id}/step/1`)}
+            >Совместить на шаге 1</button
+          >
+        </div>
+      {/if}
 
       {#if tooManyRings}
         <details class="card how tip">
@@ -3510,6 +3719,19 @@
   .s4-panel .row { gap: 6px; }
   .s4-panel .row strong { font-size: 14px; }
   .s4-panel .row .muted { font-size: 12px; }
+  .align-card { display: grid; gap: 10px; }
+  .align-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .align-cell { display: grid; gap: 4px; min-width: 0; }
+  .align-pick {
+    position: relative; border: 1px solid var(--line); border-radius: 12px;
+    overflow: hidden; cursor: crosshair; touch-action: manipulation;
+  }
+  .align-pick img { display: block; width: 100%; height: auto; }
+  .align-dot {
+    position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--accent);
+    pointer-events: none;
+  }
   .name-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
   .name-row input {
     min-height: 34px; border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; background: #fff;
