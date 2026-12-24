@@ -1,18 +1,70 @@
 <script lang="ts">
-  import { store, createProject, go } from "../lib/state.svelte";
+  import { store, createProject, go, reload } from "../lib/state.svelte";
+  import type { Project } from "../lib/db";
+  import {
+    backupDue,
+    downloadBlob,
+    exportPlanZip,
+    importPlanZip,
+    markBackup,
+    safeFileName,
+  } from "../lib/transfer";
+  import { toast } from "../lib/toast.svelte";
+  import { onMount } from "svelte";
 
   let busy = $state(false);
+  let reminder = $state(false);
+
+  onMount(() => {
+    reminder = backupDue();
+  });
 
   async function newPlan() {
     if (busy) return;
     busy = true;
     try {
-      const max = store.projects.reduce((m, p) => {
+      const max = store.projects.reduce<number>((m, p) => {
         const n = Number(p.name.match(/^Участок (\d+)$/)?.[1] ?? 0);
         return Math.max(m, n);
       }, 0);
       const p = await createProject(`Участок ${max + 1}`);
       go(`#/plan/${p.id}/step/1`);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function exportOne(p: Project) {
+    if (busy) return;
+    busy = true;
+    try {
+      const blob = await exportPlanZip(p);
+      downloadBlob(blob, `sketch-${safeFileName(p.name)}.zip`);
+      markBackup();
+      reminder = false;
+      toast("Копия плана сохранена");
+    } catch (err) {
+      console.error(err);
+      toast("Не удалось сохранить копию");
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function importZip(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || busy) return;
+    busy = true;
+    try {
+      const p = await importPlanZip(file);
+      await reload();
+      toast(`План «${p.name}» открыт из файла`);
+      go(`#/plan/${p.id}/step/${p.step || 1}`);
+    } catch (err) {
+      console.error(err);
+      toast("Не удалось открыть файл — это не копия плана?");
     } finally {
       busy = false;
     }
@@ -31,22 +83,43 @@
       </p>
     </div>
   {:else}
-    <h2 class="section">Планы</h2>
+    <div class="plans-head">
+      <h2 class="section">Планы</h2>
+      <label class="btn small">
+        Открыть из .zip
+        <input type="file" accept=".zip,application/zip" onchange={importZip} disabled={busy} hidden />
+      </label>
+    </div>
+    {#if reminder}
+      <div class="card notice remind">
+        <span>
+          Давно не сохраняли копию. План можно сохранить в файл .zip и открыть на другом устройстве.
+        </span>
+        <button class="btn small" onclick={() => store.projects[0] && exportOne(store.projects[0])}
+          >Сохранить последний план</button
+        >
+      </div>
+    {/if}
     <div class="list">
       {#each store.projects as p (p.id)}
-        <a class="card plan" href={`#/plan/${p.id}/step/${p.step}`}>
-          <div class="thumb" aria-hidden="true">
-            {#if p.rasters[0]}
-              <img src={p.rasters[0].dataUrl} alt="" />
-            {:else}
-              <span>План</span>
-            {/if}
-          </div>
-          <div class="meta">
-            <strong>{p.name}</strong>
-            <span class="muted">Шаг {p.step} из 7{p.step === 4 && p.step < 7 ? "" : ""}</span>
-          </div>
-        </a>
+        <div class="card plan-card">
+          <a class="plan" href={`#/plan/${p.id}/step/${p.step}`}>
+            <div class="thumb" aria-hidden="true">
+              {#if p.rasters[0]}
+                <img src={p.rasters[0].dataUrl} alt="" />
+              {:else}
+                <span>План</span>
+              {/if}
+            </div>
+            <div class="meta">
+              <strong>{p.name}</strong>
+              <span class="muted">Шаг {p.step} из 7</span>
+            </div>
+          </a>
+          <button class="btn small" onclick={() => exportOne(p)} disabled={busy} aria-label={`Скачать копию плана ${p.name} в .zip`}
+            >.zip</button
+          >
+        </div>
       {/each}
     </div>
   {/if}
@@ -61,7 +134,10 @@
   .empty { margin-top: 24px; display: grid; gap: 8px; }
   .section { margin: 24px 0 10px; }
   .list { display: grid; gap: 12px; }
-  .plan { display: flex; gap: 14px; align-items: center; text-decoration: none; color: inherit; }
+  .plans-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .plan-card { display: flex; align-items: center; gap: 8px; }
+  .plan { flex: 1; min-width: 0; display: flex; gap: 14px; align-items: center; text-decoration: none; color: inherit; }
+  .remind { display: grid; gap: 8px; margin-bottom: 12px; }
   .thumb {
     width: 76px; height: 76px; flex: none;
     border-radius: 12px; background: var(--accent-soft);

@@ -26,6 +26,7 @@
   import { allNames, putName } from "../lib/db";
   import { OBJECT_TYPES, defaultTypeFor, ratioHeightNow, sizePx, typeInfo } from "../lib/types";
   import { toast } from "../lib/toast.svelte";
+  import { downloadBlob, exportPlanZip, markBackup, safeFileName } from "../lib/transfer";
   import {
     COMPASS_OPTIONS,
     DEPTH_DEFAULT,
@@ -959,6 +960,19 @@
 
   async function closeImportSummary() {
     await saveCurrent({ prevPlan: null, lastImport: null });
+  }
+
+  async function exportCopy() {
+    if (!project) return;
+    try {
+      const blob = await exportPlanZip(project);
+      downloadBlob(blob, `sketch-${safeFileName(project.name)}.zip`);
+      markBackup();
+      toast("Копия плана сохранена");
+    } catch (err) {
+      console.error(err);
+      toast("Не удалось сохранить копию");
+    }
   }
 
   const missingObjs = $derived(
@@ -2806,6 +2820,11 @@
       <input type="file" accept="image/png,image/jpeg" onchange={(e) => pick(e, "other")} disabled={busy} />
     </label>
 
+    <div class="row s1-copy">
+      <span class="muted small">Копия плана — файл .zip, откроется на другом устройстве.</span>
+      <button class="btn small" onclick={exportCopy}>Сохранить .zip</button>
+    </div>
+
     {#if hasObjects && !pendingNew}
       <div class="card">
         <strong>Новый рисунок того же участка</strong>
@@ -4283,6 +4302,7 @@
   .missing-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
   .missing-list li { display: flex; align-items: center; gap: 6px; justify-content: space-between; font-size: 14px; }
   .missing-list li > span { flex: 1; min-width: 0; }
+  .s1-copy { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
   .align-card { display: grid; gap: 10px; }
   .align-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .align-cell { display: grid; gap: 4px; min-width: 0; }
