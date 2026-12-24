@@ -94,6 +94,8 @@ export interface PlanObject {
   lineM?: { x: number; y: number }[];
   /** исправлено вручную: повторное распознавание такое не перезаписывает */
   manual?: boolean;
+  /** на новом рисунке кольцо другого размера: сохранён прежний, новый ждёт решения (м) */
+  otherSizeM?: number;
   confidence: number;
 }
 
@@ -127,6 +129,32 @@ export interface ViewConfig {
   fov?: number;
   /** шаг 6: объекты, скрытые только в этом виде */
   hidden?: string[];
+}
+
+/** Слепок плана перед загрузкой нового рисунка (Т-9.8) */
+export interface PlanSnapshot {
+  objects: PlanObject[];
+  rasters: Raster[];
+  grid?: GridInfo | null;
+  otherGrid?: GridInfo | null;
+  align?: RasterAlign | null;
+  scale?: ScaleInfo | null;
+  cellMeters: number;
+}
+
+/** Итог загрузки нового рисунка (Т-9.4…9.6) */
+export interface ImportSummary {
+  /** узнано старых объектов */
+  recognized: number;
+  /** сколько новых объектов */
+  fresh: number;
+  /** id новых — проверка идёт только по ним */
+  newIds: string[];
+  /** id старых, которых нет на рисунке в кадре — ждут решения */
+  missingIds: string[];
+  /** id объектов с другим размером кольца */
+  diffIds: string[];
+  date: string;
 }
 
 export interface SavedView {
@@ -163,6 +191,9 @@ export interface Project {
   view?: ViewConfig | null;
   /** шаг 7: виды плана (скетчи) */
   views?: SavedView[] | null;
+  /** новый рисунок: слепок предыдущей версии плана и итог загрузки */
+  prevPlan?: PlanSnapshot | null;
+  lastImport?: ImportSummary | null;
   createdAt: string;
   updatedAt: string;
 }

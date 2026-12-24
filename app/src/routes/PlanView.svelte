@@ -12,7 +12,17 @@
   import type { ShapeRegion } from "@garden-sketch/core";
   import { tick } from "svelte";
   import { go, saveCurrent, store } from "../lib/state.svelte";
-  import type { ObjectType, PlanObject, ViewConfig, ViewPoint } from "../lib/db";
+  import type {
+    GridInfo,
+    ImportSummary,
+    ObjectType,
+    PlanObject,
+    PlanSnapshot,
+    Raster,
+    RasterAlign,
+    ViewConfig,
+    ViewPoint,
+  } from "../lib/db";
   import { allNames, putName } from "../lib/db";
   import { OBJECT_TYPES, defaultTypeFor, ratioHeightNow, sizePx, typeInfo } from "../lib/types";
   import { toast } from "../lib/toast.svelte";
@@ -122,6 +132,15 @@
   let alignStage = $state<"none" | "plants" | "other">("none");
   let alignP1 = $state<{ x: number; y: number } | null>(null);
   let alignP2 = $state<{ x: number; y: number } | null>(null);
+  let newBusy = $state(false);
+  let pendingNew = $state<{
+    raster: Raster;
+    grid: GridInfo;
+    fresh: PlanObject[];
+    oldRaster: Raster;
+    chosenOldId: string | null;
+    stage: "old" | "new";
+  } | null>(null);
 
   function readAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -510,8 +529,449 @@
     return Boolean(g1 && g2 && Math.abs(g1.cellPx - g2.cellPx) / g1.cellPx > 0.01);
   });
 
+  // ——— Новый рисунок того же участка (Т-9.1…9.8) ———
+
+  const hasObjects = $derived((project?.objects?.length ?? 0) > 0);
+
+  function sizeClose(a: PlanObject, b: PlanObject): boolean {
+    if (a.kind !== b.kind) return false;
+    // размер кольца — только у растений (Т-9.6); формы сверяем по месту
+    if (a.kind !== "plant") return true;
+    const d = Math.max(0.05, b.diameterM);
+    return Math.abs(a.diameterM - b.diameterM) / d <= 0.25;
+  }
+
+  /** Сдвиг нового рисунка к старому плану по совпадению растений. */
+  function findShift(oldObjs: PlanObject[], fresh: PlanObject[]) {
+    const op = oldObjs.filter((o) => o.kind === "plant");
+    const np = fresh.filter((o) => o.kind === "plant");
+    if (!op.length || !np.length) return null;
+    const votes = new Map<string, { dx: number; dy: number; n: number }>();
+    for (const n of np) {
+      for (const o of op) {
+        const dx = o.cxM - n.cxM;
+        const dy = o.cyM - n.cyM;
+        const key = `${Math.round(dx * 10)},${Math.round(dy * 10)}`;
+        const v = votes.get(key) ?? { dx: 0, dy: 0, n: 0 };
+        v.dx += dx;
+        v.dy += dy;
+        v.n += 1;
+        votes.set(key, v);
+      }
+    }
+    const top = [...votes.values()].sort((a, b) => b.n - a.n).slice(0, 25);
+    const scoreAt = (dx: number, dy: number) => {
+      let score = 0;
+      let close = 0;
+      for (const n of np) {
+        let best: PlanObject | null = null;
+        let bd = 0.3;
+        for (const o of op) {
+          const d = Math.hypot(o.cxM - (n.cxM + dx), o.cyM - (n.cyM + dy));
+          if (d <= bd) {
+            bd = d;
+            best = o;
+          }
+        }
+        if (best) {
+          score++;
+          if (sizeClose(best, n)) close++;
+        }
+      }
+      return { score, close };
+    };
+    const scored = top
+      .map((v) => {
+        const dx = v.dx / v.n;
+        const dy = v.dy / v.n;
+        return { dx, dy, ...scoreAt(dx, dy) };
+      })
+      .sort((a, b) => b.score - a.score || b.close - a.close);
+    if (!scored.length) return null;
+    const best = scored[0]!;
+    const second = scored.find((c) => Math.hypot(c.dx - best.dx, c.dy - best.dy) > 0.6);
+    const ambiguous = best.score < 3 || Boolean(second && second.score >= best.score);
+    return { ...best, ambiguous };
+  }
+
+  function pxOfM(m: number, mppV: number, off: number): number {
+    return m / mppV + off;
+  }
+
+  /** Старый объект в метрах → пиксели нового снимка. */
+  function reproject(o: PlanObject, mppV: number, ox: number, oy: number): PlanObject {
+    const r: PlanObject = {
+      ...o,
+      cxPx: pxOfM(o.cxM, mppV, ox),
+      cyPx: pxOfM(o.cyM, mppV, oy),
+      diameterPx: o.diameterM / mppV,
+      innerDiameterPx: o.innerDiameterM != null ? o.innerDiameterM / mppV : undefined,
+      widthPx: o.widthM != null ? o.widthM / mppV : undefined,
+    };
+    if (o.polygonM) r.polygonPx = o.polygonM.map((pt) => ({ x: pxOfM(pt.x, mppV, ox), y: pxOfM(pt.y, mppV, oy) }));
+    if (o.lineM) r.linePx = o.lineM.map((pt) => ({ x: pxOfM(pt.x, mppV, ox), y: pxOfM(pt.y, mppV, oy) }));
+    return r;
+  }
+
+  /** Обнаруженный на новом снимке объект со сдвигом в систему старого плана. */
+  function shiftFresh(o: PlanObject, dx: number, dy: number, mppV: number, ox: number, oy: number): PlanObject {
+    const r: PlanObject = { ...o, cxM: o.cxM + dx, cyM: o.cyM + dy };
+    r.cxPx = pxOfM(r.cxM, mppV, ox);
+    r.cyPx = pxOfM(r.cyM, mppV, oy);
+    if (o.polygonM) r.polygonM = o.polygonM.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+    if (r.polygonM) r.polygonPx = r.polygonM.map((pt) => ({ x: pxOfM(pt.x, mppV, ox), y: pxOfM(pt.y, mppV, oy) }));
+    if (o.lineM) r.lineM = o.lineM.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
+    if (r.lineM) r.linePx = r.lineM.map((pt) => ({ x: pxOfM(pt.x, mppV, ox), y: pxOfM(pt.y, mppV, oy) }));
+    if (r.polygonM) {
+      let s = 0;
+      for (let i = 0; i < r.polygonM.length; i++) {
+        const a = r.polygonM[i]!;
+        const b = r.polygonM[(i + 1) % r.polygonM.length]!;
+        s += a.x * b.y - b.x * a.y;
+      }
+      r.areaM2 = Math.abs(s) / 2;
+    }
+    return r;
+  }
+
+  /** Распознать всё на одном снимке (растения, пруды, дорожки, здания). */
+  async function detectAllOnRaster(raster: Raster, grid: GridInfo, cellMeters: number): Promise<PlanObject[]> {
+    const mppV = cellMeters / grid.cellPx;
+    const ox = grid.offsetX;
+    const oy = grid.offsetY;
+    const objects: PlanObject[] = [];
+    const idata = await rasterPixels(raster.dataUrl);
+    const found = detectRings(idata);
+    const groups = groupConcentric(found);
+    for (const grp of groups) {
+      objects.push({
+        id: crypto.randomUUID(),
+        kind: "plant",
+        cxPx: grp.x,
+        cyPx: grp.y,
+        diameterPx: grp.outer.diameterPx,
+        innerDiameterPx: grp.inner?.diameterPx,
+        cxM: (grp.x - ox) * mppV,
+        cyM: (grp.y - oy) * mppV,
+        diameterM: grp.outer.diameterPx * mppV,
+        innerDiameterM: grp.inner ? grp.inner.diameterPx * mppV : undefined,
+        confidence: grp.outer.confidence,
+      });
+    }
+    const open = detectOpenRings(idata).filter(
+      (o) =>
+        !found.some(
+          (c) =>
+            Math.hypot(c.x - o.x, c.y - o.y) < c.diameterPx * 0.3 &&
+            Math.abs(c.diameterPx - o.diameterPx) / c.diameterPx < 0.35,
+        ),
+    );
+    for (const o of open) {
+      objects.push({
+        id: crypto.randomUUID(),
+        kind: "plant",
+        cxPx: o.x,
+        cyPx: o.y,
+        diameterPx: o.diameterPx,
+        cxM: (o.x - ox) * mppV,
+        cyM: (o.y - oy) * mppV,
+        diameterM: o.diameterPx * mppV,
+        confidence: o.confidence,
+      });
+    }
+    const shapeObj = (s: ShapeRegion, kind: "pond" | "path"): PlanObject => ({
+      id: crypto.randomUUID(),
+      kind,
+      cxPx: s.centroid.x,
+      cyPx: s.centroid.y,
+      diameterPx: 0,
+      cxM: (s.centroid.x - ox) * mppV,
+      cyM: (s.centroid.y - oy) * mppV,
+      diameterM: 0,
+      polygonPx: s.polygon,
+      polygonM: s.polygon.map((pt) => ({ x: (pt.x - ox) * mppV, y: (pt.y - oy) * mppV })),
+      widthPx: s.widthPx,
+      widthM: s.widthPx * mppV,
+      areaM2: s.areaPx * mppV * mppV,
+      confidence: s.confidence,
+    });
+    for (const s of detectWater(idata)) objects.push(shapeObj(s, "pond"));
+    for (const s of detectPaths(idata)) objects.push(shapeObj(s, "path"));
+    for (const s of detectBuildings(idata, { mpp: mppV })) {
+      objects.push({
+        id: crypto.randomUUID(),
+        kind: "building",
+        cxPx: s.centroid.x,
+        cyPx: s.centroid.y,
+        diameterPx: 0,
+        cxM: (s.centroid.x - ox) * mppV,
+        cyM: (s.centroid.y - oy) * mppV,
+        diameterM: 0,
+        polygonPx: s.polygon,
+        polygonM: s.polygon.map((pt) => ({ x: (pt.x - ox) * mppV, y: (pt.y - oy) * mppV })),
+        areaM2: s.areaPx * mppV * mppV,
+        confidence: s.confidence,
+      });
+    }
+    return objects;
+  }
+
+  async function applyNewDrawing(raster: Raster, grid: GridInfo, fresh: PlanObject[], dx: number, dy: number) {
+    if (!project) return;
+    const cellMeters = project.cellMeters;
+    const mppNew = cellMeters / grid.cellPx;
+    const ox = grid.offsetX;
+    const oy = grid.offsetY;
+    const oldObjs = JSON.parse(JSON.stringify(objects)) as PlanObject[];
+    const snap: PlanSnapshot = JSON.parse(
+      JSON.stringify({
+        objects: oldObjs,
+        rasters: project.rasters,
+        grid: project.grid ?? null,
+        otherGrid: project.otherGrid ?? null,
+        align: project.align ?? null,
+        scale: project.scale ?? null,
+        cellMeters,
+      }),
+    ) as PlanSnapshot;
+    const shifted = fresh.map((n) => shiftFresh(n, dx, dy, mppNew, ox, oy));
+    const usedOld = new Set<number>();
+    const result: PlanObject[] = [];
+    const newIds: string[] = [];
+    const diffIds: string[] = [];
+    let recognized = 0;
+    for (const n of shifted) {
+      let bi = -1;
+      let bd = 0.3;
+      oldObjs.forEach((o, i) => {
+        if (usedOld.has(i) || o.kind !== n.kind) return;
+        const d = Math.hypot(o.cxM - n.cxM, o.cyM - n.cyM);
+        if (d <= bd) {
+          bd = d;
+          bi = i;
+        }
+      });
+      if (bi < 0) {
+        newIds.push(n.id);
+        result.push(n);
+        continue;
+      }
+      usedOld.add(bi);
+      recognized++;
+      const old = oldObjs[bi]!;
+      const same = sizeClose(old, n);
+      if (!same && n.kind === "plant") {
+        // сохраняем прежний размер, помечаем «на рисунке другой»
+        const keep = reproject(old, mppNew, ox, oy);
+        keep.otherSizeM = n.diameterM;
+        diffIds.push(keep.id);
+        result.push(keep);
+      } else if (old.manual) {
+        // ручная правка главнее распознанного (Т-9.3)
+        result.push(reproject(old, mppNew, ox, oy));
+      } else {
+        const merged: PlanObject = {
+          ...old,
+          cxPx: n.cxPx,
+          cyPx: n.cyPx,
+          diameterPx: n.diameterPx,
+          innerDiameterPx: n.innerDiameterPx,
+          cxM: n.cxM,
+          cyM: n.cyM,
+          diameterM: n.diameterM,
+          innerDiameterM: n.innerDiameterM,
+          polygonPx: n.polygonPx,
+          polygonM: n.polygonM,
+          widthPx: n.widthPx,
+          widthM: n.widthM,
+          linePx: n.linePx,
+          lineM: n.lineM,
+          areaM2: n.areaM2,
+        };
+        delete merged.otherSizeM;
+        result.push(merged);
+      }
+    }
+    // старые, которых нет на новом рисунке
+    const x0 = (0 - ox) * mppNew;
+    const x1 = (raster.width - ox) * mppNew;
+    const y0 = (0 - oy) * mppNew;
+    const y1 = (raster.height - oy) * mppNew;
+    const missingIds: string[] = [];
+    oldObjs.forEach((o, i) => {
+      if (usedOld.has(i)) return;
+      const localX = o.cxM - dx;
+      const localY = o.cyM - dy;
+      const inFrame = localX >= x0 && localX <= x1 && localY >= y0 && localY <= y1;
+      const keep = reproject(o, mppNew, ox, oy);
+      keep.otherSizeM = undefined;
+      result.push(keep);
+      if (inFrame) missingIds.push(o.id);
+    });
+    const lastImport: ImportSummary = {
+      recognized,
+      fresh: newIds.length,
+      newIds,
+      missingIds,
+      diffIds,
+      date: new Date().toISOString(),
+    };
+    await saveCurrent({
+      rasters: [raster],
+      grid,
+      otherGrid: null,
+      align: null,
+      scale: null,
+      objects: result,
+      prevPlan: snap,
+      lastImport,
+    });
+    history = [];
+    pendingNew = null;
+    needAlign = false;
+    alignStage = "none";
+    alignChecked = true;
+    toast(`Новый рисунок: узнано ${recognized}, новых ${newIds.length}`);
+    const pid = project.id;
+    await saveCurrent({ step: 3 });
+    go(`#/plan/${pid}/step/3`);
+  }
+
+  async function newDrawingPick(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file || !project || newBusy) return;
+    input.value = "";
+    newBusy = true;
+    try {
+      const dataUrl = await readAsDataUrl(file);
+      const size = await imageSize(dataUrl);
+      if (!size.width) throw new Error("image");
+      const raster: Raster = { kind: "plants", dataUrl, ...size };
+      const px = await rasterPixels(dataUrl);
+      const g = detectGrid(px);
+      if (!g) {
+        toast("На новом рисунке не найдена сетка — без неё не совместить");
+        return;
+      }
+      const gridInfo: GridInfo = { kind: "plants", ...g };
+      const full = await detectAllOnRaster(raster, gridInfo, project.cellMeters);
+      const oldRaster = project.rasters.find((r) => r.kind === "plants") ?? null;
+      const shift = findShift(objects, full);
+      if (!shift) {
+        await applyNewDrawing(raster, gridInfo, full, 0, 0);
+        return;
+      }
+      if (shift.ambiguous && oldRaster) {
+        pendingNew = { raster, grid: gridInfo, fresh: full, oldRaster, chosenOldId: null, stage: "old" };
+        toast("Нужно показать один общий объект");
+        return;
+      }
+      await applyNewDrawing(raster, gridInfo, full, shift.dx, shift.dy);
+    } catch (err) {
+      console.error(err);
+      toast("Не удалось загрузить рисунок");
+    } finally {
+      newBusy = false;
+    }
+  }
+
+  function pendingOldTap(e: MouseEvent) {
+    if (!pendingNew) return;
+    const r = pendingNew.oldRaster;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * r.width;
+    const y = ((e.clientY - rect.top) / rect.height) * r.height;
+    let best: PlanObject | null = null;
+    let bd = 90;
+    for (const o of objects) {
+      if (o.kind !== "plant") continue;
+      const d = Math.hypot(o.cxPx - x, o.cyPx - y);
+      if (d < bd) {
+        bd = d;
+        best = o;
+      }
+    }
+    if (!best) {
+      toast("Коснись объекта на старом плане");
+      return;
+    }
+    pendingNew = { ...pendingNew, chosenOldId: best.id, stage: "new" };
+  }
+
+  function pendingNewTap(e: MouseEvent) {
+    if (!pendingNew || !pendingNew.chosenOldId || !project) return;
+    const pn = pendingNew;
+    const r = pn.raster;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * r.width;
+    const y = ((e.clientY - rect.top) / rect.height) * r.height;
+    const mppN = project.cellMeters / pn.grid.cellPx;
+    const xm = (x - pn.grid.offsetX) * mppN;
+    const ym = (y - pn.grid.offsetY) * mppN;
+    const old = objects.find((o) => o.id === pn.chosenOldId);
+    if (!old) return;
+    void applyNewDrawing(pn.raster, pn.grid, pn.fresh, old.cxM - xm, old.cyM - ym);
+  }
+
+  async function resolveMissing(id: string, remove: boolean) {
+    if (!project?.lastImport) return;
+    const li = project.lastImport;
+    const lastImport: ImportSummary = { ...li, missingIds: li.missingIds.filter((x) => x !== id) };
+    if (remove) {
+      remember();
+      await saveCurrent({ objects: objects.filter((o) => o.id !== id), lastImport });
+    } else {
+      await saveCurrent({ lastImport });
+    }
+  }
+
+  async function acceptOtherSize(o: PlanObject) {
+    if (o.otherSizeM == null || !(mpp > 0)) return;
+    remember();
+    const dPx = o.otherSizeM / mpp;
+    await saveCurrent({
+      objects: objects.map((x) =>
+        x.id === o.id
+          ? { ...x, diameterM: o.otherSizeM!, diameterPx: dPx, otherSizeM: undefined, manual: true }
+          : x,
+      ),
+    });
+  }
+
+  async function cancelNewDrawing() {
+    if (!project?.prevPlan) return;
+    const p = project.prevPlan;
+    await saveCurrent({
+      rasters: p.rasters,
+      objects: p.objects,
+      grid: p.grid ?? null,
+      otherGrid: p.otherGrid ?? null,
+      align: p.align ?? null,
+      scale: p.scale ?? null,
+      cellMeters: p.cellMeters,
+      prevPlan: null,
+      lastImport: null,
+    });
+    history = [];
+    toast("Загрузка нового рисунка отменена");
+  }
+
+  async function closeImportSummary() {
+    await saveCurrent({ prevPlan: null, lastImport: null });
+  }
+
+  const missingObjs = $derived(
+    (project?.lastImport?.missingIds ?? [])
+      .map((mid) => {
+        const o = objects.find((x) => x.id === mid);
+        return o ? { id: mid, o, num: objects.indexOf(o) + 1 } : null;
+      })
+      .filter((x): x is { id: string; o: PlanObject; num: number } => x !== null),
+  );
+
   const showAlignCard = $derived(
-    Boolean(plants && other && (alignStage !== "none" || needAlign || misaligned)),
+    Boolean(!pendingNew && plants && other && (alignStage !== "none" || needAlign || misaligned)),
   );
 
   function alignDotStyle(pt: { x: number; y: number }, r: { width: number; height: number }) {
@@ -622,7 +1082,13 @@
       .filter(Boolean)
       .join(" · ") || "ничего не найдено",
   );
-  const pending = $derived(objects.filter((o) => o.confidence < 0.6));
+  const pending = $derived(
+    objects.filter((o) => {
+      if (o.confidence >= 0.6) return false;
+      const li = project?.lastImport;
+      return !li || li.newIds.includes(o.id);
+    }),
+  );
   const tooManyRings = $derived(objects.length > 45);
   const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
   const reviewBox = $derived(reviewObj ? boxPx(reviewObj) : null);
@@ -2340,6 +2806,64 @@
       <input type="file" accept="image/png,image/jpeg" onchange={(e) => pick(e, "other")} disabled={busy} />
     </label>
 
+    {#if hasObjects && !pendingNew}
+      <div class="card">
+        <strong>Новый рисунок того же участка</strong>
+        <p class="muted">
+          Пришли новый скриншот в другом приближении или со сдвигом. Старые объекты узнаются по
+          месту и размеру — названия, типы и высоты сохранятся.
+        </p>
+        <label class="btn small">
+          Загрузить новый рисунок
+          <input
+            type="file"
+            accept="image/png,image/jpeg"
+            onchange={newDrawingPick}
+            disabled={newBusy}
+            hidden
+          />
+        </label>
+      </div>
+    {/if}
+
+    {#if pendingNew}
+      <div class="card align-card">
+        <strong>Покажи один общий объект</strong>
+        <p class="muted">
+          Совместить по объектам не удалось. Коснись знакомого объекта на старом плане, затем того
+          же места на новом снимке.
+        </p>
+        <div class="align-grid">
+          <div class="align-cell">
+            <span class="muted small">Старый план</span>
+            <button type="button" class="align-pick" aria-label="Отметить объект на старом плане" onclick={pendingOldTap}>
+              <img src={pendingNew.oldRaster.dataUrl} alt="Старый рисунок" />
+              {#each objects as o (o.id)}
+                {#if o.kind === "plant" && o.id === pendingNew.chosenOldId}
+                  <span
+                    class="align-dot"
+                    style={alignDotStyle({ x: o.cxPx, y: o.cyPx }, pendingNew.oldRaster)}
+                  ></span>
+                {/if}
+              {/each}
+            </button>
+          </div>
+          <div class="align-cell">
+            <span class="muted small">Новый рисунок</span>
+            <button type="button" class="align-pick" aria-label="Отметить то же место на новом снимке" onclick={pendingNewTap}>
+              <img src={pendingNew.raster.dataUrl} alt="Новый рисунок" />
+            </button>
+          </div>
+        </div>
+        <p class="muted small">
+          {pendingNew.stage === "old"
+            ? "1 · Коснись знакомого объекта на старом плане."
+            : "2 · Теперь то же место на новом снимке."}
+        </p>
+        <button class="btn small" onclick={() => (pendingNew = null)}>Отменить</button>
+      </div>
+    {/if}
+
     {#if showAlignCard && plants && other}
       <div class="card align-card">
         <strong>Совместить снимки</strong>
@@ -2350,33 +2874,21 @@
         <div class="align-grid">
           <div class="align-cell">
             <span class="muted small">Снимок растений</span>
-            <div
-              class="align-pick"
-              role="button"
-              tabindex="0"
-              aria-label="Отметить точку на снимке растений"
-              onclick={(e) => tapAlign(e, "plants")}
-            >
+            <button type="button" class="align-pick" aria-label="Отметить точку на снимке растений" onclick={(e) => tapAlign(e, "plants")}>
               <img src={plants.dataUrl} alt="Снимок растений" />
               {#if alignP1}
                 <span class="align-dot" style={alignDotStyle(alignP1, plants)}></span>
               {/if}
-            </div>
+            </button>
           </div>
           <div class="align-cell">
             <span class="muted small">Здания и дорожки</span>
-            <div
-              class="align-pick"
-              role="button"
-              tabindex="0"
-              aria-label="Отметить ту же точку на снимке зданий и дорожек"
-              onclick={(e) => tapAlign(e, "other")}
-            >
+            <button type="button" class="align-pick" aria-label="Отметить ту же точку на снимке зданий и дорожек" onclick={(e) => tapAlign(e, "other")}>
               <img src={other.dataUrl} alt="Снимок зданий и дорожек" />
               {#if alignP2}
                 <span class="align-dot" style={alignDotStyle(alignP2, other)}></span>
               {/if}
-            </div>
+            </button>
           </div>
         </div>
         <p class="muted small">
@@ -2550,6 +3062,44 @@
           оказаться не на месте. <button class="btn small" onclick={() => go(`#/plan/${id}/step/1`)}
             >Совместить на шаге 1</button
           >
+        </div>
+      {/if}
+
+      {#if project.lastImport}
+        <div class="card import-card">
+          <div class="row">
+            <strong>Новый рисунок</strong>
+            <button class="btn small" onclick={cancelNewDrawing}>Отменить загрузку</button>
+          </div>
+          <p class="muted">
+            Узнано старых: <strong>{project.lastImport.recognized}</strong> · новых:
+            <strong>{project.lastImport.fresh}</strong>
+            {#if project.lastImport.missingIds.length}
+              · нет на рисунке: <strong>{project.lastImport.missingIds.length}</strong>
+            {/if}
+            {#if project.lastImport.diffIds.length}
+              · другое кольцо: <strong>{project.lastImport.diffIds.length}</strong>
+            {/if}
+          </p>
+          {#if missingObjs.length}
+            <p class="muted small">
+              Эти объекты не найдены на новом рисунке. Оставить или убрать — решаешь ты; то, что не
+              попало в кадр, не считается исчезнувшим.
+            </p>
+            <ul class="missing-list">
+              {#each missingObjs as m (m.id)}
+                <li>
+                  <span>{objLabel(m.o, m.num - 1)}</span>
+                  <button class="btn small" onclick={() => resolveMissing(m.id, false)}>Оставить</button>
+                  <button class="btn small danger" onclick={() => resolveMissing(m.id, true)}>Убрать</button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+          <div class="row">
+            <span class="muted small">Проверка ниже идёт только по новым объектам.</span>
+            <button class="btn small" onclick={closeImportSummary}>Закрыть сводку</button>
+          </div>
         </div>
       {/if}
 
@@ -2750,6 +3300,16 @@
             >
             <span class="muted">{sizeLabel(selected)}</span>
           </div>
+          {#if selected.otherSizeM != null}
+            <div class="warn-box">
+              <span>
+                На рисунке кольцо {fmt(selected.otherSizeM)} м — сохранён прежний размер {fmt(
+                  selected.diameterM,
+                )} м.
+              </span>
+              <button class="btn small" onclick={() => acceptOtherSize(selected)}>Принять новый размер</button>
+            </div>
+          {/if}
           <div class="review-actions">
             {#if selected.kind === "plant"}
               <button class="btn" onclick={() => resizeSelected(0.9)}>− Размер</button>
@@ -3719,12 +4279,17 @@
   .s4-panel .row { gap: 6px; }
   .s4-panel .row strong { font-size: 14px; }
   .s4-panel .row .muted { font-size: 12px; }
+  .import-card { display: grid; gap: 8px; }
+  .missing-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .missing-list li { display: flex; align-items: center; gap: 6px; justify-content: space-between; font-size: 14px; }
+  .missing-list li > span { flex: 1; min-width: 0; }
   .align-card { display: grid; gap: 10px; }
   .align-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .align-cell { display: grid; gap: 4px; min-width: 0; }
   .align-pick {
     position: relative; border: 1px solid var(--line); border-radius: 12px;
     overflow: hidden; cursor: crosshair; touch-action: manipulation;
+    padding: 0; background: none; width: 100%; display: block;
   }
   .align-pick img { display: block; width: 100%; height: auto; }
   .align-dot {
