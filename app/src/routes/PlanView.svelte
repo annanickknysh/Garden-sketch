@@ -27,6 +27,8 @@
   import { OBJECT_TYPES, defaultTypeFor, ratioHeightNow, sizePx, typeInfo } from "../lib/types";
   import { toast } from "../lib/toast.svelte";
   import { downloadBlob, exportPlanZip, markBackup, safeFileName } from "../lib/transfer";
+  import { stepHelp } from "../lib/help";
+  import ProcreateHelp from "../lib/ProcreateHelp.svelte";
   import {
     COMPASS_OPTIONS,
     DEPTH_DEFAULT,
@@ -142,6 +144,41 @@
     chosenOldId: string | null;
     stage: "old" | "new";
   } | null>(null);
+  let helpOpen = $state(false);
+  let helpFocus = $state<number | null>(null);
+  let autoHelpShown = $state(false);
+  let helpFirstOpen = $state(
+    (() => {
+      try {
+        return localStorage.getItem("garden-sketch:help1-seen") !== "1";
+      } catch {
+        return true;
+      }
+    })(),
+  );
+
+  async function openHelp(focus: number | null = null) {
+    helpFocus = focus;
+    helpOpen = true;
+    await tick();
+    const el =
+      (focus != null ? document.querySelector(".help-sheet .phelp li.focus") : null) ??
+      document.querySelector(".help-sheet");
+    el?.scrollIntoView({ block: focus != null ? "center" : "start" });
+  }
+
+  function closeHelp() {
+    helpOpen = false;
+  }
+
+  function markHelpSeen() {
+    helpFirstOpen = false;
+    try {
+      localStorage.setItem("garden-sketch:help1-seen", "1");
+    } catch {
+      /* приватный режим */
+    }
+  }
 
   function readAsDataUrl(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -242,6 +279,10 @@
       const g = detectGrid({ width: c.width, height: c.height, data: idata.data });
       if (!g) {
         gridError = "Сетка не найдена. Проверьте, что на снимке видна сетка Procreate.";
+        if (!autoHelpShown && !project.scale) {
+          autoHelpShown = true;
+          openHelp(0);
+        }
       } else {
         await saveCurrent({ grid: { kind: raster.kind, ...g } });
         toast("Сетка найдена");
@@ -1053,6 +1094,7 @@
   }
 
   async function next() {
+    if (step === 1) markHelpSeen();
     const target = Math.min(7, step + 1);
     await saveCurrent({ step: target });
     go(`#/plan/${id}/step/${target}`);
@@ -1104,6 +1146,12 @@
     }),
   );
   const tooManyRings = $derived(objects.length > 45);
+  const smallRings = $derived.by(() => {
+    const pl = objects.filter((o) => o.kind === "plant");
+    if (pl.length < 3) return false;
+    const small = pl.filter((o) => o.diameterM < 0.35).length;
+    return small / pl.length >= 0.6;
+  });
   const reviewObj = $derived(pending.length ? pending[Math.min(reviewIdx, pending.length - 1)] : null);
   const reviewBox = $derived(reviewObj ? boxPx(reviewObj) : null);
   // размер подписей и ручек постоянный на экране при любом зуме
@@ -2761,7 +2809,12 @@
       <span class="muted">Шаг {step} из 7</span>
       <h1>{titles[step] ?? ""}</h1>
     </div>
-    <button class="icon-btn" aria-label="О приложении" onclick={() => go("#/about")}>?</button>
+    <button
+      class="icon-btn"
+      aria-label="Инструкция"
+      onclick={() => openHelp(step === 3 ? (tooManyRings ? 1 : smallRings ? 2 : null) : null)}
+      >?</button
+    >
     <button
       class="icon-btn"
       onclick={next}
@@ -2923,15 +2976,9 @@
       <button class="btn small" onclick={redoAlign}>Совместить снимки заново</button>
     {/if}
 
-    <details class="how card">
+    <details class="how card" open={helpFirstOpen} ontoggle={(e) => { if (!(e.currentTarget as HTMLDetailsElement).open) markHelpSeen(); }}>
       <summary>Как снять план в Procreate</summary>
-      <ol>
-        <li>«Действия» → «Холст»: включите направляющую с сеткой.</li>
-        <li>Оставьте видимыми только контуры растений. Слои с веточками и иголками скройте.</li>
-        <li>Приблизьте нужный участок. Мелкие цветы снимайте крупнее.</li>
-        <li>Коснитесь холста четырьмя пальцами, чтобы скрыть панели, и сделайте скриншот.</li>
-        <li>Не сдвигая холст, включите здания и дорожки, скройте растения и снимите ещё раз.</li>
-      </ol>
+      <ProcreateHelp focus={null} />
     </details>
   {:else if step === 2}
     <p class="lead">{project.name}</p>
@@ -3127,8 +3174,20 @@
           <summary>Много лишних колец? Скройте слои с веточками</summary>
           <p class="muted">
             Похоже, в снимок попали слои с веточками или заливками — они дают лишние кольца. Скройте их в
-            Procreate, снимите заново и замените снимок на шаге 1.
+            Procreate (снимите галочку у слоя), снимите заново и замените снимок на шаге 1.
           </p>
+          <button class="btn small" onclick={() => openHelp(1)}>Показать пункт 2 с картинкой</button>
+        </details>
+      {/if}
+
+      {#if smallRings}
+        <details class="card how tip">
+          <summary>Кольца мелкие? Снимайте мелкие цветы крупнее</summary>
+          <p class="muted">
+            Больше половины колец меньше 0,35 м — скорее всего, мелкие многолетники сняты издалека.
+            Приблизь этот участок и сними заново, либо правь такие объекты вручную.
+          </p>
+          <button class="btn small" onclick={() => openHelp(2)}>Показать пункт 3 с картинкой</button>
         </details>
       {/if}
 
@@ -4077,6 +4136,38 @@
       <div class="card notice">Загружаю библиотеку рисунков…</div>
     {/if}
   {/if}
+
+  {#if helpOpen}
+    <button class="help-backdrop" aria-label="Закрыть инструкцию" onclick={closeHelp}></button>
+    <div
+      class="help-sheet"
+      role="dialog"
+      aria-modal="true"
+      aria-label={step === 1 ? "Как снять план в Procreate" : `Инструкция к шагу ${step}`}
+    >
+      <div class="row">
+        <strong>{step === 1 ? "Как снять план в Procreate" : `Шаг ${step}: ${titles[step] ?? ""}`}</strong>
+        <button class="icon-btn" aria-label="Закрыть" onclick={closeHelp}>×</button>
+      </div>
+      {#if step === 1}
+        <ProcreateHelp focus={helpFocus} />
+      {:else if stepHelp[step]}
+        <div class="card help-step">
+          <p><strong>Что сделать.</strong> {stepHelp[step].what}</p>
+          <p><strong>Пример.</strong> {stepHelp[step].example}</p>
+          <p><strong>Частая ошибка.</strong> {stepHelp[step].mistake}</p>
+        </div>
+        {#if helpFocus != null || step === 2}
+          <h3 class="help-sub">Как снять план в Procreate</h3>
+          <ProcreateHelp focus={helpFocus} />
+        {/if}
+      {/if}
+      <div class="help-foot">
+        <span class="muted small">Названия пунктов Procreate сверены с твоей версией: «Действия» → «Холст» → «Направляющие»; слои — снять галочку.</span>
+        <a class="muted small" href="#/about" onclick={closeHelp}>О приложении · версия {__APP_VERSION__}</a>
+      </div>
+    </div>
+  {/if}
 </div>
 
 
@@ -4303,6 +4394,20 @@
   .missing-list li { display: flex; align-items: center; gap: 6px; justify-content: space-between; font-size: 14px; }
   .missing-list li > span { flex: 1; min-width: 0; }
   .s1-copy { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .help-backdrop {
+    position: fixed; inset: 0; border: 0; padding: 0; background: rgba(20, 24, 18, 0.4); z-index: 50;
+  }
+  .help-sheet {
+    position: fixed; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 760px;
+    max-height: 88vh; overflow: auto; background: var(--bg); z-index: 51;
+    border-radius: 18px 18px 0 0; padding: 14px 14px calc(16px + env(safe-area-inset-bottom));
+    display: grid; gap: 10px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
+    scrollbar-width: thin;
+  }
+  .help-step { display: grid; gap: 8px; }
+  .help-step p { font-size: 14px; }
+  .help-sub { font-size: 15px; margin: 4px 0 0; }
+  .help-foot { display: grid; gap: 6px; }
   .align-card { display: grid; gap: 10px; }
   .align-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .align-cell { display: grid; gap: 4px; min-width: 0; }
