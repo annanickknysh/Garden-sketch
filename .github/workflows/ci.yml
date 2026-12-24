@@ -20,9 +20,9 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: npm test
       - run: npm ci
         working-directory: app
+      - run: npm test
       - run: npm run check
         working-directory: app
       - run: npm run build
