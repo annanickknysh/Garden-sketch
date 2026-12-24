@@ -247,6 +247,17 @@ export function wallSegments(polyW: Pt[], h: number, cam: Camera, eyeW: Pt): Wal
   return out;
 }
 
+/** площадь многоугольника на экране, px² */
+function polyArea(pts: Pt[]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i]!;
+    const q = pts[(i + 1) % pts.length]!;
+    a += p.x * q.y - q.x * p.y;
+  }
+  return Math.abs(a) / 2;
+}
+
 function groundFill(type: string): string {
   switch (type) {
     case "grass":
@@ -316,8 +327,7 @@ export function buildScene(
       faces.push(f);
       // долю кадра считаем только по объёмам: дорожка/газон не «закрывают» вид
       if (f.kind !== "volume") return;
-      const b = bbox(f.pts);
-      const share = Math.min(1, b.area / (width * height));
+      const share = Math.min(1, polyArea(f.pts) / (width * height)); // Т-6.5: по площади, не по рамке
       const cur = cover.get(o.id);
       if (!cur || share > cur.share) cover.set(o.id, { share, label });
     };
@@ -359,8 +369,7 @@ export function buildScene(
       // полный силуэт — только чтобы правильно посчитать долю кадра и попадание
       const full = hullOf(0, h);
       if (full) {
-        const b = bbox(full.pts);
-        const share = Math.min(1, b.area / (width * height));
+        const share = Math.min(1, polyArea(full.pts) / (width * height));
         const cur = cover.get(o.id);
         if (!low && (!cur || share > cur.share)) cover.set(o.id, { share, label });
         faces.push({ id: o.id, kind, pts: full.pts, fill: "none", stroke: "none", d: near, order: low ? 0.9 : 0.95, pick: true });

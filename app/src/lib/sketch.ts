@@ -314,13 +314,23 @@ export function buildSketchSvg(objects: PlanObject[], view: ViewConfig, opts: Sk
 
     if (drawing && centerDS.d > NEAR && hp.length >= 3) {
       const ub = dsToScreen(centerDS, 0, cam);
-      const ut = dsToScreen(centerDS, h, cam);
-      const widthPx = (2 * r * cam.F) / centerDS.d;
-      const heightPx = Math.max(1, ub.y - ut.y);
+      // С-7: рисунок вписывается в силуэт объёма — основание по низу силуэта,
+      // ширина по его ширине, верх по верхней точке силуэта (допуск 2 px на 3200)
+      const box = hp.reduce(
+        (a, q) => ({
+          x0: Math.min(a.x0, q.x),
+          x1: Math.max(a.x1, q.x),
+          y0: Math.min(a.y0, q.y),
+          y1: Math.max(a.y1, q.y),
+        }),
+        { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity },
+      );
+      const widthPx = Math.max(1, box.x1 - box.x0);
+      const heightPx = Math.max(1, box.y1 - box.y0);
       hasDrawing = true;
       const sx = widthPx / 100;
       const sy = heightPx / 100;
-      const tr = `translate(${ub.x.toFixed(1)} ${ub.y.toFixed(1)}) scale(${sx.toFixed(4)} ${sy.toFixed(4)}) translate(-50 -100)`;
+      const tr = `translate(${ub.x.toFixed(1)} ${box.y1.toFixed(1)}) scale(${sx.toFixed(4)} ${sy.toFixed(4)}) translate(-50 -100)`;
       const lines = drawing.strokes
         .map((d) => {
           const common = `d="${d}" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"`;
