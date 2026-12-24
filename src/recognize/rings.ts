@@ -190,11 +190,35 @@ function components(bg: Uint8Array, w: number, h: number): { comps: Component[];
   return { comps, border };
 }
 
+/** Тёмная маска: чёрные линии плана (чан, отдельные контуры). */
+export function darkMask(img: ImageLike): Uint8Array {
+  const { width: w, height: h, data } = img;
+  const m = new Uint8Array(w * h);
+  for (let y = 0, p = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, p++, i += 4) {
+      const r = data[i] ?? 0;
+      const g = data[i + 1] ?? 0;
+      const b = data[i + 2] ?? 0;
+      if (r < 90 && g < 90 && b < 90 && Math.abs(r - g) < 35 && Math.abs(g - b) < 35) m[p] = 1;
+    }
+  }
+  return m;
+}
+
 /** Поиск зелёных колец на снимке. */
 export function detectRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
   const cfg = { ...DEFAULTS, ...opts };
+  return detectRingsWithMask(img, closeMask(greenMask(img), img.width, img.height, cfg.closeRadius), cfg);
+}
+
+/** Поиск чёрных кругов (Т-4.2: чёрный круг — чан). */
+export function detectBlackRings(img: ImageLike, opts: RingOptions = {}): Ring[] {
+  const cfg = { ...DEFAULTS, ...opts };
+  return detectRingsWithMask(img, closeMask(darkMask(img), img.width, img.height, cfg.closeRadius), cfg);
+}
+
+function detectRingsWithMask(img: ImageLike, mask: Uint8Array, cfg: Required<RingOptions>): Ring[] {
   const { width: w, height: h } = img;
-  const mask = closeMask(greenMask(img), w, h, cfg.closeRadius);
   const bg = new Uint8Array(w * h);
   for (let i = 0; i < bg.length; i++) bg[i] = mask[i] ? 0 : 1;
   const { comps, border } = components(bg, w, h);

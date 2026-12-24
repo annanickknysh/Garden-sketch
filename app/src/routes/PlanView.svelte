@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    detectBlackRings,
     detectBuildings,
     detectGrid,
     detectOpenRings,
@@ -29,6 +30,7 @@
   import { downloadBlob, exportPlanZip, markBackup, safeFileName } from "../lib/transfer";
   import { stepHelp } from "../lib/help";
   import ProcreateHelp from "../lib/ProcreateHelp.svelte";
+  import CropDialog from "../lib/CropDialog.svelte";
   import {
     COMPASS_OPTIONS,
     DEPTH_DEFAULT,
@@ -146,6 +148,7 @@
     chosenOldId: string | null;
     stage: "old" | "new";
   } | null>(null);
+  let cropKind = $state<"plants" | "other" | null>(null);
   let helpOpen = $state(false);
   let helpFocus = $state<number | null>(null);
   let autoHelpShown = $state(false);
@@ -198,6 +201,33 @@
       img.onerror = () => resolve({ width: 0, height: 0 });
       img.src = dataUrl;
     });
+  }
+
+  const cropRaster = $derived(
+    cropKind && project ? (project.rasters.find((r) => r.kind === cropKind) ?? null) : null,
+  );
+
+  /** Т-1.2: обрезка панелей Procreate; только пока объекты не распознаны */
+  async function applyCrop(dataUrl: string, width: number, height: number) {
+    if (!project || !cropKind) return;
+    if (project.objects && project.objects.length) {
+      cropKind = null;
+      toast("Обрезать можно до распознавания — загрузите новый рисунок");
+      return;
+    }
+    const kind = cropKind;
+    const rasters = project.rasters.map((r) =>
+      r.kind === kind ? { kind: r.kind, dataUrl, width, height } : r,
+    );
+    await saveCurrent({ rasters, grid: null, scale: null, otherGrid: null, align: null });
+    gridError = "";
+    gridDone = false;
+    alignChecked = false;
+    needAlign = false;
+    alignP1 = null;
+    alignP2 = null;
+    cropKind = null;
+    toast("Снимок обрезан");
   }
 
   async function pick(e: Event, kind: "plants" | "other") {
@@ -348,6 +378,30 @@
           confidence: o.confidence,
         });
       }
+      // Т-4.2: чёрный круг — чан (тип предлагается, высота подтверждается)
+      const blacks = detectBlackRings(idata).filter(
+        (b) =>
+          !found.some(
+            (c) => Math.hypot(c.x - b.x, c.y - b.y) < Math.max(c.diameterPx, b.diameterPx) * 0.5,
+          ),
+      );
+      for (const b of blacks) {
+        objects.push({
+          id: crypto.randomUUID(),
+          kind: "plant",
+          type: "tub",
+          drawingId: defaultDrawingId("tub"),
+          heightM: 1.1,
+          heightConfirmed: false,
+          cxPx: b.x,
+          cyPx: b.y,
+          diameterPx: b.diameterPx,
+          cxM: (b.x - ox) * mpp,
+          cyM: (b.y - oy) * mpp,
+          diameterM: b.diameterPx * mpp,
+          confidence: b.confidence,
+        });
+      }
     }
 
     // Пруды, дорожки и здания: со второго снимка, а если его нет — с того же
@@ -423,7 +477,11 @@
         });
       }
     }
-    return objects;
+    // чёрный круг внутри здания — это мебель/деталь чертежа, не чан
+    const buildings_ = objects.filter((o) => o.kind === "building");
+    return objects.filter(
+      (o) => o.type !== "tub" || !buildings_.some((b) => findInside([b], { x: o.cxM, y: o.cyM })),
+    );
   }
 
   function countToast(list: PlanObject[]) {
@@ -2927,6 +2985,9 @@
       <span class="muted">Скриншот Procreate с сеткой, только контуры растений</span>
       {#if plants}
         <img src={plants.dataUrl} alt="Снимок растений" />
+        {#if !hasObjects}
+          <button class="btn small crop-btn" onclick={() => (cropKind = "plants")}>Обрезать панели</button>
+        {/if}
         <span class="change">Заменить снимок</span>
       {:else}
         <span class="add">＋ Добавить снимок</span>
@@ -2939,6 +3000,9 @@
       <span class="muted">Не сдвигая холст, включите здания и дорожки и снимите ещё раз</span>
       {#if other}
         <img src={other.dataUrl} alt="Снимок зданий и дорожек" />
+        {#if !hasObjects}
+          <button class="btn small crop-btn" onclick={() => (cropKind = "other")}>Обрезать панели</button>
+        {/if}
         <span class="change">Заменить снимок</span>
       {:else}
         <span class="add">＋ Добавить снимок</span>
@@ -3583,18 +3647,18 @@
                 >
                 <span class="muted">{s4sizeText()}</span>
               </div>
-              {#if sel4Objs.length === 1}
-                <label class="name-row">
-                  <span class="muted">Название</span>
-                  <input
-                    type="text"
-                    list="name-suggest"
-                    placeholder="например, Смородина"
-                    bind:value={nameDraft}
-                    onchange={commitName}
-                  />
-                </label>
-              {/if}
+              <label class="name-row">
+                <span class="muted">Название</span>
+                <input
+                  type="text"
+                  list="name-suggest"
+                  placeholder={sel4Objs.length > 1
+                    ? "поставится всем выбранным"
+                    : "например, Смородина"}
+                  bind:value={nameDraft}
+                  onchange={commitName}
+                />
+              </label>
               <div class="type-chips" role="group" aria-label="Тип">
                 {#each sel4Types as tt (tt.id)}
                   <button
@@ -4241,6 +4305,10 @@
     {/if}
   {/if}
 
+  {#if cropRaster}
+    <CropDialog raster={cropRaster} onCancel={() => (cropKind = null)} onApply={applyCrop} />
+  {/if}
+
   {#if helpOpen}
     <button class="help-backdrop" aria-label="Закрыть инструкцию" onclick={closeHelp}></button>
     <div
@@ -4508,6 +4576,7 @@
     display: grid; gap: 10px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
     scrollbar-width: thin;
   }
+  .crop-btn { justify-self: start; }
   .draw-choice { display: grid; gap: 6px; margin-top: 4px; }
   .drawing-row { display: flex; flex-wrap: wrap; gap: 8px; }
   .drawing-chip {
