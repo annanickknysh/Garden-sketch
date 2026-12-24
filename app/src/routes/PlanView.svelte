@@ -106,7 +106,7 @@
   let nameDraft = $state("");
   let reviewing = $state(false);
   let anim = 0;
-  let tool = $state<"select" | "circle" | "contour" | "path">("select");
+  let tool = $state<"select" | "box" | "circle" | "contour" | "path">("select");
   let draft = $state<{ x: number; y: number }[]>([]);
   let selectedId = $state<string | null>(null);
   let dragging = $state(false);
@@ -1201,6 +1201,7 @@
   const nPaths = $derived(objects.filter((o) => o.kind === "path").length);
   const nContours = $derived(objects.filter((o) => o.kind === "contour").length);
   const nBuildings = $derived(objects.filter((o) => o.kind === "building").length);
+  const sel3Objs = $derived(objects.filter((o) => sel3Ids.includes(o.id)));
   const summary = $derived(
     [
       nPlants ? `Растений: ${nPlants}` : "",
@@ -1432,6 +1433,8 @@
       sel4 = [];
       pend4 = null;
     }
+    if (step !== 3 && sel3Ids.length) sel3Ids = [];
+    if (step !== 3 && box3) box3 = null;
   });
 
   $effect(() => {
@@ -1650,6 +1653,8 @@
   // ---------- шаг 5: откуда смотрим ----------
   let vdrag = $state<ViewConfig | null>(null);
   let loupe = $state<{ cx: number; cy: number; px: number; py: number; z: number } | null>(null);
+  let box3 = $state<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  let sel3Ids = $state<string[]>([]);
   let draft5 = $state<{
     from?: ViewPoint;
     to?: ViewPoint;
@@ -2149,6 +2154,52 @@
     toast(`Похожих на № ${objects.indexOf(base) + 1}: ${ids.size}. Проверьте и нажмите «Готово»`);
   }
 
+  /** UX-5: «Похожие» на шаге 3 — выделяет объекты того же вида и размера */
+  function selectSimilar3() {
+    const base = selected;
+    if (!base) return;
+    const t = base.type ?? defaultTypeFor(base);
+    const s0 = sizePx(base);
+    const a0 = base.areaM2 ?? 0;
+    const same = objects.filter((o) => {
+      if ((o.type ?? defaultTypeFor(o)) !== t) return false;
+      if (base.kind === "plant") return Math.abs(sizePx(o) - s0) / Math.max(s0, 1) <= 0.25;
+      if (a0 > 0) return Math.abs((o.areaM2 ?? 0) - a0) / a0 <= 0.3;
+      return o.kind === base.kind;
+    });
+    sel3Ids = same.map((o) => o.id);
+    toast(`Похожих на № ${objects.indexOf(base) + 1}: ${same.length} — кнопки группы внизу`);
+  }
+
+  async function deleteSelected3() {
+    if (!sel3Ids.length) return;
+    const ids = new Set(sel3Ids);
+    remember();
+    await saveCurrent({ objects: objects.filter((o) => !ids.has(o.id)) });
+    toast(`Удалено: ${ids.size}`);
+    sel3Ids = [];
+    selectedId = null;
+  }
+
+  async function resizeSelected3(k: number) {
+    if (!sel3Ids.length) return;
+    const ids = new Set(sel3Ids);
+    remember();
+    await saveCurrent({
+      objects: objects.map((o) => {
+        if (!ids.has(o.id) || o.kind !== "plant") return o;
+        return {
+          ...o,
+          diameterPx: o.diameterPx * k,
+          diameterM: o.diameterM * k,
+          innerDiameterPx: o.innerDiameterPx != null ? o.innerDiameterPx * k : undefined,
+          innerDiameterM: o.innerDiameterM != null ? o.innerDiameterM * k : undefined,
+          manual: true,
+        };
+      }),
+    });
+  }
+
   function toImg(e: PointerEvent): { x: number; y: number } | null {
     if (!gridRaster) return null;
     const el = e.currentTarget as SVGSVGElement;
@@ -2346,6 +2397,13 @@
       if (hit) void focusSel4(hit);
       return;
     }
+    if (step === 3 && tool === "box") {
+      box3 = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y };
+      selectedId = null;
+      capture(e);
+      e.preventDefault();
+      return;
+    }
     if (tool === "contour" || tool === "path") {
       draft = [...draft, pt];
       selectedId = null;
@@ -2457,6 +2515,11 @@
         panX = gesture.panX0 + dx;
         panY = gesture.panY0 + dy;
       }
+      return;
+    }
+    if (box3) {
+      const pt = toImg(e);
+      if (pt) box3 = { ...box3, x1: pt.x, y1: pt.y };
       return;
     }
     if ((dragMode === "vfrom" || dragMode === "vto") && vdrag) {
@@ -2587,6 +2650,24 @@
       (e.currentTarget as SVGSVGElement).releasePointerCapture(e.pointerId);
     } catch {
       /* уже отпущено */
+    }
+    if (box3) {
+      const r = box3;
+      box3 = null;
+      const x0 = Math.min(r.x0, r.x1);
+      const x1 = Math.max(r.x0, r.x1);
+      const y0 = Math.min(r.y0, r.y1);
+      const y1 = Math.max(r.y0, r.y1);
+      if (x1 - x0 > 8 && y1 - y0 > 8) {
+        const ids = objects
+          .filter((o) => o.cxPx >= x0 && o.cxPx <= x1 && o.cyPx >= y0 && o.cyPx <= y1)
+          .map((o) => o.id);
+        sel3Ids = ids;
+        selectedId = ids.length === 1 ? ids[0]! : null;
+        if (!ids.length) toast("В рамке никого нет");
+        else if (ids.length > 1) toast(`В рамке: ${ids.length} — кнопки группы внизу`);
+      }
+      return;
     }
     if (gesture?.kind === "pinch") {
       if (activePointers.size < 2) gesture = null;
@@ -2811,7 +2892,7 @@
     toast("Связано: одно растение с двумя возрастами");
   }
 
-  function setTool(next: "select" | "circle" | "contour" | "path") {
+  function setTool(next: "select" | "box" | "circle" | "contour" | "path") {
     tool = next;
     draft = [];
   }
@@ -2974,7 +3055,7 @@
   });
 </script>
 
-<div class={step === 4 || step === 5 ? "screen wide" : "screen"}>
+<div class={step >= 2 && step <= 5 ? "screen wide" : "screen"}>
   <header class="head">
     <button class="icon-btn" aria-label="Назад" onclick={back}>‹</button>
     <div class="titles">
@@ -3161,6 +3242,7 @@
   {:else if step === 2}
     <p class="lead">{project.name}</p>
 
+    <div class="split">
     {#if gridBusy && !grid && !project.scale}
       <div class="card notice">Ищу сетку на снимке…</div>
     {:else if gridRaster}
@@ -3292,12 +3374,14 @@
     {:else}
       <div class="card notice">Нет снимка растений — вернитесь на шаг 1.</div>
     {/if}
+    </div>
   {:else if step === 3}
     {#if ringsBusy}
       <div class="card notice">Ищу растения на снимке…</div>
     {:else if ringsError}
       <div class="card notice warn">{ringsError}</div>
     {:else if project.objects && gridRaster}
+      <div class="split">
       <div class="stat-line">{project.name} · {shortSummary}</div>
 
       {#if misaligned}
@@ -3395,11 +3479,14 @@
 
       <div class="tools" role="toolbar" aria-label="Инструменты">
         <button class={tool === "select" ? "tool active" : "tool"} onclick={() => setTool("select")}>Выбрать</button>
+        <button class={tool === "box" ? "tool active" : "tool"} onclick={() => setTool("box")}>Рамка</button>
         <button class={tool === "circle" ? "tool active" : "tool"} onclick={() => setTool("circle")}>＋ Круг</button>
         <button class={tool === "contour" ? "tool active" : "tool"} onclick={() => setTool("contour")}>Контур</button>
         <button class={tool === "path" ? "tool active" : "tool"} onclick={() => setTool("path")}>Дорожка</button>
         {#if tool === "select"}
           <span class="muted hint">Коснись объекта — откроются кнопки; пустое место — сдвиг, два пальца — масштаб</span>
+        {:else if tool === "box"}
+          <span class="muted hint">Проведи пальцем рамку — выберутся объекты внутри; дальше кнопки группы внизу</span>
         {:else if tool === "circle"}
           <span class="muted hint">Коснись плана — добавится круг 1,2 м</span>
         {:else if tool === "contour"}
@@ -3431,7 +3518,13 @@
                 cx={o.cxPx}
                 cy={o.cyPx}
                 r={o.diameterPx / 2}
-                class={o.confidence < 0.6 ? "obj doubt" : o.id === selectedId ? "obj sel" : "obj"}
+                class={sel3Ids.includes(o.id)
+                  ? "obj sel"
+                  : o.confidence < 0.6
+                    ? "obj doubt"
+                    : o.id === selectedId
+                      ? "obj sel"
+                      : "obj"}
               />
               {#if o.innerDiameterPx}
                 <circle cx={o.cxPx} cy={o.cyPx} r={o.innerDiameterPx / 2} class="obj inner" />
@@ -3439,7 +3532,7 @@
             {:else if o.polygonPx}
               <polygon
                 points={o.polygonPx.map((pt) => `${pt.x},${pt.y}`).join(" ")}
-                class={`shape ${o.kind === "pond" ? "pond" : o.kind === "contour" ? "contour" : o.kind === "building" ? "building" : "path"}${o.id === selectedId ? " sel" : ""}`}
+                class={`shape ${o.kind === "pond" ? "pond" : o.kind === "contour" ? "contour" : o.kind === "building" ? "building" : "path"}${o.id === selectedId || sel3Ids.includes(o.id) ? " sel" : ""}`}
               />
             {/if}
           {/each}
@@ -3454,6 +3547,15 @@
               >{i + 1}{o.confidence < 0.6 ? "?" : ""}</text
             >
           {/each}
+          {#if box3 && step === 3}
+            <rect
+              x={Math.min(box3.x0, box3.x1)}
+              y={Math.min(box3.y0, box3.y1)}
+              width={Math.abs(box3.x1 - box3.x0)}
+              height={Math.abs(box3.y1 - box3.y0)}
+              class="box-sel"
+            />
+          {/if}
           {#if reviewBox}
             <rect
               x={reviewBox.x}
@@ -3579,11 +3681,29 @@
               <button class="btn" onclick={() => resizeWidth(0.9)}>− Ширина</button>
               <button class="btn" onclick={() => resizeWidth(1.1)}>＋ Ширина</button>
             {/if}
+            <button class="btn" onclick={selectSimilar3}>Похожие</button>
             <button class="btn danger" onclick={deleteSelected}>Удалить</button>
             <button class="btn" onclick={() => (selectedId = null)}>Готово</button>
           </div>
         </div>
       {/if}
+
+      {#if sel3Ids.length > 1}
+        <div class="card sheet s3-group">
+          <div class="row">
+            <strong>Выбрано: {sel3Ids.length}</strong>
+            <button class="btn small" onclick={() => (sel3Ids = [])}>Снять</button>
+          </div>
+          <div class="review-actions">
+            {#if sel3Objs.every((o) => o.kind === "plant")}
+              <button class="btn" onclick={() => resizeSelected3(0.9)}>− Размер</button>
+              <button class="btn" onclick={() => resizeSelected3(1.1)}>＋ Размер</button>
+            {/if}
+            <button class="btn danger" onclick={deleteSelected3}>Удалить выбранные</button>
+          </div>
+        </div>
+      {/if}
+      </div>
 
     {:else if !(mpp > 0)}
       <div class="card notice">Сначала найдите сетку или задайте масштаб на шаге 2.</div>
@@ -4523,6 +4643,7 @@
   .progress span { height: 10px; }
   .review { margin-bottom: 12px; display: grid; gap: 10px; }
   .screen.wide { max-width: 1080px; }
+  .split { display: block; }
   .s4-grid { display: block; }
   .s5-grid { display: block; }
   .s7-pic {
@@ -4719,6 +4840,12 @@
   .lg-item { display: inline-flex; align-items: center; gap: 5px; }
   .lg-item i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
   @media (min-width: 900px) {
+    .split {
+      display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: 16px; align-items: start; grid-auto-flow: dense;
+    }
+    .split > * { grid-column: 2; min-width: 0; }
+    .split > .plan-wrap { grid-column: 1; grid-row: 1 / span 12; align-self: start; }
     .s4-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
     .s5-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
     .s4-side { display: grid; gap: 12px; }
@@ -4735,6 +4862,10 @@
   .obj-num { font-weight: 700; }
   .review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .review-actions .btn { flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 12px; white-space: nowrap; }
+  .plan-wrap svg rect.box-sel {
+    fill: rgba(47, 93, 58, 0.12); stroke: var(--accent); stroke-width: 3;
+    stroke-dasharray: 10 8; vector-effect: non-scaling-stroke; pointer-events: none;
+  }
   .plan-wrap svg rect.review-ring {
     fill: none; stroke: #e07a1f; stroke-width: 5; stroke-dasharray: 16 10;
     vector-effect: non-scaling-stroke; pointer-events: none;
