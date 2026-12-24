@@ -84,10 +84,10 @@ export async function createProject(name: string): Promise<Project> {
 }
 
 /** У-9: хранилище устройства заполнено — показываем предупреждение вместо падения */
-export let storageFull = $state(false);
+export const storage = $state({ full: false });
 
 export function dismissStorageFull() {
-  storageFull = false;
+  storage.full = false;
 }
 
 export async function saveCurrent(patch: Partial<Project>): Promise<void> {
@@ -98,7 +98,7 @@ export async function saveCurrent(patch: Partial<Project>): Promise<void> {
     await putProject(next);
   } catch (e) {
     if (isQuotaError(e)) {
-      storageFull = true;
+      storage.full = true;
       return;
     }
     throw e;

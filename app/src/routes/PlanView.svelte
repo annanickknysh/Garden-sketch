@@ -12,7 +12,7 @@
   } from "@garden-sketch/core";
   import type { ShapeRegion } from "@garden-sketch/core";
   import { tick } from "svelte";
-  import { dismissStorageFull, go, saveCurrent, storageFull, store } from "../lib/state.svelte";
+  import { dismissStorageFull, go, saveCurrent, storage, store } from "../lib/state.svelte";
   import type {
     GridInfo,
     ImportSummary,
@@ -3056,7 +3056,7 @@
 </script>
 
 <div class={step >= 2 && step <= 6 ? "screen wide" : "screen"}>
-  {#if storageFull}
+  {#if storage.full}
     <div class="card notice warn storage-full" role="alert">
       <span>
         Хранилище устройства заполнено — последние изменения не сохранены. Сохрани копию .zip и удали
