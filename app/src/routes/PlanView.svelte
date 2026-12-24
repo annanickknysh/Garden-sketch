@@ -3055,7 +3055,7 @@
   });
 </script>
 
-<div class={step >= 2 && step <= 5 ? "screen wide" : "screen"}>
+<div class={step >= 2 && step <= 6 ? "screen wide" : "screen"}>
   <header class="head">
     <button class="icon-btn" aria-label="Назад" onclick={back}>‹</button>
     <div class="titles">
