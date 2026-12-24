@@ -1878,6 +1878,7 @@
 
   // ---------- шаг 7: скетч и виды плана ----------
   let s7mode = $state<"sketch" | "volumes">("sketch");
+  let fs7 = $state(false);
   let lib7 = $state<Library | null>(null);
   let s7busy = $state(false);
   const sig7 = $derived(project ? planSignature(project) : "");
@@ -4290,6 +4291,7 @@
           {/if}
 
           <div class="s7-actions">
+            <button class="btn" onclick={() => (fs7 = true)}>Во весь экран</button>
             <button class="btn" onclick={share7} disabled={s7busy}>Поделиться</button>
             <button class="btn primary" onclick={download7} disabled={s7busy}>Сохранить PNG</button>
           </div>
@@ -4307,6 +4309,13 @@
 
   {#if cropRaster}
     <CropDialog raster={cropRaster} onCancel={() => (cropKind = null)} onApply={applyCrop} />
+  {/if}
+
+  {#if fs7 && pic7}
+    <div class="fs7" role="dialog" aria-modal="true" aria-label="Скетч на весь экран">
+      <button class="btn small fs7-close" onclick={() => (fs7 = false)}>Закрыть</button>
+      <div class="fs7-body">{@html pic7}</div>
+    </div>
   {/if}
 
   {#if helpOpen}
@@ -4576,6 +4585,12 @@
     display: grid; gap: 10px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
     scrollbar-width: thin;
   }
+  .fs7 {
+    position: fixed; inset: 0; z-index: 70; background: #ffffff; display: grid; place-items: center;
+  }
+  .fs7-body { width: 100vw; height: 100vh; display: grid; place-items: center; }
+  .fs7-body :global(svg) { width: 100%; height: 100%; max-width: 100vw; max-height: 100vh; }
+  .fs7-close { position: absolute; top: 12px; right: 12px; z-index: 71; }
   .crop-btn { justify-self: start; }
   .draw-choice { display: grid; gap: 6px; margin-top: 4px; }
   .drawing-row { display: flex; flex-wrap: wrap; gap: 8px; }

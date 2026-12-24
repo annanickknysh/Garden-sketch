@@ -42,6 +42,27 @@ export function newId(): string {
   return crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
 }
 
+const CELL_KEY = "garden-sketch:cell-meters";
+
+/** Т-2.1: последний размер клетки запоминается между планами */
+function savedCell(): number {
+  try {
+    const v = Number(localStorage.getItem(CELL_KEY));
+    if (Number.isFinite(v) && v >= 0.5 && v <= 10) return v;
+  } catch {
+    /* приватный режим */
+  }
+  return 2;
+}
+
+function saveCell(v: number) {
+  try {
+    localStorage.setItem(CELL_KEY, String(v));
+  } catch {
+    /* приватный режим */
+  }
+}
+
 export async function createProject(name: string): Promise<Project> {
   const now = new Date().toISOString();
   const p: Project = {
@@ -49,7 +70,7 @@ export async function createProject(name: string): Promise<Project> {
     name,
     step: 1,
     rasters: [],
-    cellMeters: 2,
+    cellMeters: savedCell(),
     northDeg: 0,
     grid: null,
     scale: null,
@@ -64,6 +85,7 @@ export async function createProject(name: string): Promise<Project> {
 
 export async function saveCurrent(patch: Partial<Project>): Promise<void> {
   if (!store.current) return;
+  if (patch.cellMeters != null) saveCell(patch.cellMeters);
   const next: Project = { ...store.current, ...patch, updatedAt: new Date().toISOString() };
   await putProject(next);
   store.current = next;
