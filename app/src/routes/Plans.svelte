@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { store, createProject, go, reload } from "../lib/state.svelte";
+  import { dismissStorageFull, storageFull, store, createProject, go, reload } from "../lib/state.svelte";
   import type { Project } from "../lib/db";
   import {
     backupDue,
@@ -72,6 +72,12 @@
 </script>
 
 <div class="screen">
+  {#if storageFull}
+    <div class="card notice warn storage-full" role="alert">
+      <span>Хранилище устройства заполнено — импорт или изменения могли не сохраниться. Освободи место: удали старые планы или лишние снимки.</span>
+      <button class="btn small" onclick={dismissStorageFull}>Понятно</button>
+    </div>
+  {/if}
   <h1>Скетч сада</h1>
 
   {#if store.projects.length === 0}

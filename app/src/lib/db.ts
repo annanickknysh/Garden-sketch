@@ -252,6 +252,16 @@ export async function getProject(id: string): Promise<Project | undefined> {
     | undefined;
 }
 
+/** Заполненное хранилище (У-9): квота браузера кончилась */
+export function isQuotaError(e: unknown): boolean {
+  const err = e as { name?: string; message?: string } | null;
+  return (
+    err?.name === "QuotaExceededError" ||
+    err?.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+    (typeof err?.message === "string" && /quota/i.test(err.message))
+  );
+}
+
 export async function putProject(project: Project): Promise<void> {
   const db = await openDb();
   const tx = db.transaction("projects", "readwrite");
@@ -260,6 +270,7 @@ export async function putProject(project: Project): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("aborted"));
   });
 }
 

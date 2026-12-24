@@ -18,9 +18,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "tsx --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "npm --prefix app run build && playwright test",
+    "test:all": "npm run build && npm test && npm run test:e2e"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^22.10.2",
     "@types/pngjs": "^6.0.5",
     "pngjs": "^7.0.0",

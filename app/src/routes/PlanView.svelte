@@ -12,7 +12,7 @@
   } from "@garden-sketch/core";
   import type { ShapeRegion } from "@garden-sketch/core";
   import { tick } from "svelte";
-  import { go, saveCurrent, store } from "../lib/state.svelte";
+  import { dismissStorageFull, go, saveCurrent, storageFull, store } from "../lib/state.svelte";
   import type {
     GridInfo,
     ImportSummary,
@@ -3056,6 +3056,15 @@
 </script>
 
 <div class={step >= 2 && step <= 6 ? "screen wide" : "screen"}>
+  {#if storageFull}
+    <div class="card notice warn storage-full" role="alert">
+      <span>
+        Хранилище устройства заполнено — последние изменения не сохранены. Сохрани копию .zip и удали
+        старые планы или лишние снимки.
+      </span>
+      <button class="btn small" onclick={dismissStorageFull}>Понятно</button>
+    </div>
+  {/if}
   <header class="head">
     <button class="icon-btn" aria-label="Назад" onclick={back}>‹</button>
     <div class="titles">
@@ -3946,7 +3955,7 @@
 
       <datalist id="name-suggest">
         {#each nameList as n (n.name)}
-          <option value={n.name}>{n.name} — {typeInfo(n.type).label}, {fmtM(n.heightM)} м</option>
+          <option value={n.name}>{n.name} — {typeInfo(n.type).label}, {fmtM(n.heightM)} м{#if n.drawingId && lib7?.drawings[n.drawingId]}{`, ${lib7.drawings[n.drawingId].label}`}{/if}</option>
         {/each}
       </datalist>
     {:else}

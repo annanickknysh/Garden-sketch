@@ -1,4 +1,4 @@
-import { allProjects, getProject, putProject, type Project } from "./db";
+import { allProjects, getProject, isQuotaError, putProject, type Project } from "./db";
 
 export const store = $state({
   ready: false,
@@ -83,11 +83,26 @@ export async function createProject(name: string): Promise<Project> {
   return p;
 }
 
+/** У-9: хранилище устройства заполнено — показываем предупреждение вместо падения */
+export let storageFull = $state(false);
+
+export function dismissStorageFull() {
+  storageFull = false;
+}
+
 export async function saveCurrent(patch: Partial<Project>): Promise<void> {
   if (!store.current) return;
   if (patch.cellMeters != null) saveCell(patch.cellMeters);
   const next: Project = { ...store.current, ...patch, updatedAt: new Date().toISOString() };
-  await putProject(next);
+  try {
+    await putProject(next);
+  } catch (e) {
+    if (isQuotaError(e)) {
+      storageFull = true;
+      return;
+    }
+    throw e;
+  }
   store.current = next;
   await reload();
 }
