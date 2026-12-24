@@ -17,6 +17,12 @@ export const EXPORT_H = 2400;
 export interface LibDrawing {
   id: string;
   label: string;
+  /** тип объекта, к которому относится рисунок (Б-3) */
+  type?: string;
+  /** высота по умолчанию, м (Б-3) */
+  heightM?: number;
+  /** точка опоры: «base» — центр основания */
+  anchor?: string;
   opaque: boolean;
   tile?: boolean;
   base: [number, number];
@@ -27,18 +33,55 @@ export interface LibDrawing {
 export interface Library {
   byType: Record<string, string>;
   drawings: Record<string, LibDrawing>;
+  /** файлы, которые не удалось прочитать (С-11) */
+  errors?: string[];
+}
+
+/**
+ * Рисунки, которые были у типов до появления выбора (Б-5): старый объект без
+ * drawingId получает ровно тот рисунок, что и раньше, даже если библиотека
+ * пополнилась. Новый рисунок подхватывается только осознанным выбором.
+ */
+export const LEGACY_DRAWING: Record<string, string> = {
+  bush: "bush",
+  tree: "tree",
+  conifer: "conifer",
+  perennial: "perennial-flower",
+  grass: "grass",
+  tub: "tub",
+  pond: "water",
+  path: "path",
+};
+
+export function defaultDrawingId(type: string | undefined): string | undefined {
+  return type ? LEGACY_DRAWING[type] : undefined;
 }
 
 export async function loadLibrary(): Promise<Library> {
   const base = `${import.meta.env.BASE_URL}library/`;
-  const idx = await (await fetch(`${base}index.json`)).json();
+  const res = await fetch(`${base}index.json`);
+  if (!res.ok) throw new Error("Нет списка рисунков");
+  const idx = (await res.json()) as {
+    drawings?: Record<string, string> | string[];
+    byType?: Record<string, string>;
+  };
+  const ids = Array.isArray(idx.drawings) ? idx.drawings : Object.keys(idx.drawings ?? {});
   const drawings: Record<string, LibDrawing> = {};
+  const errors: string[] = [];
   await Promise.all(
-    Object.keys(idx.drawings ?? {}).map(async (id) => {
-      drawings[id] = await (await fetch(`${base}${id}.json`)).json();
+    ids.map(async (id) => {
+      try {
+        const r = await fetch(`${base}${id}.json`);
+        if (!r.ok) throw new Error(String(r.status));
+        const d = (await r.json()) as LibDrawing;
+        if (!d || typeof d.id !== "string" || !Array.isArray(d.strokes)) throw new Error("bad");
+        drawings[id] = d;
+      } catch {
+        errors.push(id); // один битый файл не ломает остальные (С-11)
+      }
     }),
   );
-  return { byType: idx.byType ?? {}, drawings };
+  return { byType: idx.byType ?? {}, drawings, errors };
 }
 
 type Pt = { x: number; y: number };
@@ -128,6 +171,7 @@ export function planSignature(project: Project): string {
     o.heightM != null ? Math.round(o.heightM * 100) : null,
     o.heightNowM != null ? Math.round(o.heightNowM * 100) : null,
     (o.polygonM ?? []).map((q) => `${Math.round(q.x * 100)},${Math.round(q.y * 100)}`).join(" "),
+    o.drawingId ?? null,
   ]);
   const s = JSON.stringify([project.cellMeters, project.northDeg ?? 0, objs]);
   let h = 2166136261;
@@ -198,8 +242,8 @@ export function buildSketchSvg(objects: PlanObject[], view: ViewConfig, opts: Sk
       if (cs.length < 3) continue;
       const gp = cs.map((q) => dsToScreen(q, 0, cam));
       const id = `clip${clipN++}`;
-      const tileId = type === "pond" ? "water" : type === "path" ? "path" : "grass";
-      const drawing = lib?.drawings[tileId];
+      const tileId = o.drawingId ?? (type === "pond" ? "water" : type === "path" ? "path" : "grass");
+      const drawing = lib?.drawings[tileId] ?? lib?.drawings[type === "pond" ? "water" : type === "path" ? "path" : "grass"];
       const lw = penWidth(near, k) * 0.8;
       let inner = "";
       if (drawing) {
@@ -261,7 +305,8 @@ export function buildSketchSvg(objects: PlanObject[], view: ViewConfig, opts: Sk
         ? `<polygon points="${ptsStr(baseCS.map((q) => dsToScreen(q, h, cam)))}" fill="none" stroke="${INK}" stroke-width="${(lw * 0.8).toFixed(2)}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`
         : "";
 
-    const drawingId = lib?.byType[type];
+    const frozenId = o.drawingId ?? defaultDrawingId(type);
+    const drawingId = frozenId && lib?.drawings[frozenId] ? frozenId : lib?.byType[type];
     const drawing = drawingId ? lib?.drawings[drawingId] : undefined;
     const centerDS = toDS(centerW, cam);
     let body = "";

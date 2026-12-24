@@ -34,5 +34,8 @@
   "M42 70 L54 68",
   "M42 84 L52 82",
   "M56 86 L60 84"
- ]
+ ],
+ "type": "conifer",
+ "heightM": 4,
+ "anchor": "base"
 }

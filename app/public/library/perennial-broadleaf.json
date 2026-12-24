@@ -25,5 +25,8 @@
   "M30 58 L42 92",
   "M70 54 L58 92",
   "M50 46 L50 96"
- ]
+ ],
+ "type": "perennial",
+ "heightM": 0.6,
+ "anchor": "base"
 }

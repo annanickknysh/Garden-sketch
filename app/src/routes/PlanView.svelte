@@ -47,6 +47,7 @@
     EXPORT_H,
     EXPORT_W,
     buildPictureSvg,
+    defaultDrawingId,
     loadLibrary,
     planSignature,
     type Library,
@@ -92,12 +93,13 @@
     type: ObjectType;
     heightM: number;
     heightNowM?: number;
+    drawingId?: string;
     heightConfirmed: boolean;
     heightNowConfirmed?: boolean;
   } | null>(null);
   let typesDone = $state(false);
   let namesLoaded = false;
-  let nameList = $state<{ name: string; type: ObjectType; heightM: number; updatedAt: string }[]>([]);
+  let nameList = $state<{ name: string; type: ObjectType; heightM: number; drawingId?: string; updatedAt: string }[]>([]);
   let nameDraft = $state("");
   let reviewing = $state(false);
   let anim = 0;
@@ -1185,6 +1187,55 @@
     const o = sel4First;
     return o ? typeOf(o) : "bush";
   }
+
+  function curDrawingId(): string | undefined {
+    if (pend4) return pend4.drawingId ?? defaultDrawingId(pend4.type);
+    const o = sel4First;
+    return o ? (o.drawingId ?? defaultDrawingId(typeOf(o))) : undefined;
+  }
+
+  /** рисунки для текущего типа: выбор показывается, если их больше одного (Б-4) */
+  const drawings4 = $derived.by(() => {
+    const type = curType();
+    const list = lib7 ? Object.values(lib7.drawings).filter((d) => d.type === type) : [];
+    return list.sort((a, b) => a.label.localeCompare(b.label, "ru"));
+  });
+
+  async function setDrawing(drawingId: string) {
+    if (pend4) {
+      pend4 = { ...pend4, drawingId };
+      if (sel4First?.name) {
+        await putName({
+          name: sel4First.name,
+          type: pend4.type,
+          heightM: pend4.heightM,
+          drawingId,
+          updatedAt: new Date().toISOString(),
+        });
+        nameList = await allNames();
+      }
+      return;
+    }
+    await patchSel((o) => ({ ...o, drawingId }));
+    await rememberNameDrawing();
+  }
+
+  /** выбор рисунка запоминается для названия (Б-4, С-14) */
+  async function rememberNameDrawing() {
+    const o = sel4First;
+    if (!o?.name) return;
+    const after = (project?.objects ?? []).find((x) => x.id === o.id);
+    if (!after) return;
+    const t = typeOf(after);
+    await putName({
+      name: after.name!,
+      type: t,
+      heightM: after.heightM ?? typeInfo(t).height,
+      drawingId: after.drawingId ?? defaultDrawingId(t),
+      updatedAt: new Date().toISOString(),
+    });
+    nameList = await allNames();
+  }
   function curHeight(): number {
     if (pend4) return pend4.heightM;
     const o = sel4First;
@@ -1247,11 +1298,24 @@
     if (!project?.objects) return;
     let changed = false;
     const next = objects.map((o) => {
-      if (o.type) return o;
+      if (o.type) {
+        // старый план: рисунок закрепляется за объектом один раз (Б-5, С-12)
+        if (!o.drawingId && defaultDrawingId(o.type)) {
+          changed = true;
+          return { ...o, drawingId: defaultDrawingId(o.type) };
+        }
+        return o;
+      }
       changed = true;
       const type = defaultTypeFor(o);
       const h = typeInfo(type).height;
-      const withH: PlanObject = { ...o, type, heightM: h, heightConfirmed: false };
+      const withH: PlanObject = {
+        ...o,
+        type,
+        heightM: h,
+        heightConfirmed: false,
+        drawingId: o.drawingId ?? defaultDrawingId(type),
+      };
       if (o.kind === "plant" && o.innerDiameterPx) {
         withH.heightNowM = ratioHeightNow(withH) ?? h;
         withH.heightNowConfirmed = false;
@@ -1305,7 +1369,7 @@
     const info = typeInfo(type);
     if (pend4) {
       const base = sel4First;
-      const next = { ...pend4, type };
+      const next = { ...pend4, type, drawingId: defaultDrawingId(type) };
       if (!pend4.heightConfirmed) {
         next.heightM = info.height;
         if (base?.kind === "plant" && base.innerDiameterPx) {
@@ -1317,7 +1381,7 @@
     }
     await patchSel((o) => {
       if (typeOf(o) === type) return o;
-      const next: PlanObject = { ...o, type };
+      const next: PlanObject = { ...o, type, drawingId: defaultDrawingId(type) };
       if (!o.heightConfirmed) {
         next.heightM = info.height;
         if (o.kind === "plant" && o.innerDiameterPx) next.heightNowM = ratioHeightNow(next) ?? info.height;
@@ -1413,7 +1477,14 @@
     const rec = nameList.find((n) => n.name.toLowerCase() === name.toLowerCase());
     await patchSel((o) => {
       if (rec) {
-        return { ...o, name: rec.name, type: rec.type, heightM: rec.heightM, heightConfirmed: true };
+        return {
+          ...o,
+          name: rec.name,
+          type: rec.type,
+          heightM: rec.heightM,
+          heightConfirmed: true,
+          drawingId: rec.drawingId ?? o.drawingId ?? defaultDrawingId(rec.type),
+        };
       }
       return { ...o, name: name || undefined };
     });
@@ -1425,6 +1496,7 @@
           name,
           type: t,
           heightM: after.heightM ?? typeInfo(t).height,
+          drawingId: after.drawingId ?? defaultDrawingId(t),
           updatedAt: new Date().toISOString(),
         });
         nameList = await allNames();
@@ -1458,6 +1530,7 @@
             ...o,
             type: p.type,
             heightM: p.heightM,
+            drawingId: p.drawingId ?? o.drawingId ?? defaultDrawingId(p.type),
             heightConfirmed: p.heightConfirmed,
           };
           if (o.kind === "plant" && o.innerDiameterPx) {
@@ -1765,7 +1838,7 @@
   );
 
   $effect(() => {
-    if (step === 7 && !lib7) {
+    if ((step === 4 || step === 7) && !lib7) {
       loadLibrary()
         .then((l) => (lib7 = l))
         .catch(() => {});
@@ -3530,6 +3603,37 @@
                   >
                 {/each}
               </div>
+              {#if drawings4.length > 1}
+                <div class="draw-choice">
+                  <span class="muted">Рисунок</span>
+                  <div class="drawing-row" role="group" aria-label="Рисунок">
+                    {#each drawings4 as d (d.id)}
+                      <button
+                        class={curDrawingId() === d.id ? "drawing-chip active" : "drawing-chip"}
+                        aria-pressed={curDrawingId() === d.id}
+                        onclick={() => setDrawing(d.id)}
+                      >
+                        <svg viewBox="0 0 100 100" aria-hidden="true">
+                          {#if d.fill}
+                            <path d={d.fill} fill="#ffffff" />
+                          {/if}
+                          {#each d.strokes as s}
+                            <path
+                              d={s}
+                              fill="none"
+                              stroke="#1f1f1f"
+                              stroke-width="2.4"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          {/each}
+                        </svg>
+                        <span>{d.label}</span>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
               <div class="h-row">
                 <span class="muted"
                   >{sel4First.kind === "plant" && sel4First.innerDiameterPx
@@ -4404,6 +4508,15 @@
     display: grid; gap: 10px; box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18);
     scrollbar-width: thin;
   }
+  .draw-choice { display: grid; gap: 6px; margin-top: 4px; }
+  .drawing-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .drawing-chip {
+    display: grid; justify-items: center; gap: 3px; width: 92px; padding: 6px 4px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; cursor: pointer;
+    font-size: 11px; line-height: 1.2; color: var(--muted);
+  }
+  .drawing-chip svg { width: 54px; height: 54px; display: block; }
+  .drawing-chip.active { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
   .help-step { display: grid; gap: 8px; }
   .help-step p { font-size: 14px; }
   .help-sub { font-size: 15px; margin: 4px 0 0; }

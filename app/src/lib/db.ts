@@ -64,6 +64,8 @@ export interface PlanObject {
   kind: "plant" | "pond" | "path" | "contour" | "building";
   /** тип объекта для шага 4 */
   type?: ObjectType;
+  /** выбранный рисунок библиотеки (Б-4, Б-5); без него — рисунок типа по умолчанию */
+  drawingId?: string;
   /** название, например «Смородина» */
   name?: string;
   /** высота взрослого, метры */
@@ -202,6 +204,8 @@ export interface NameRecord {
   name: string;
   type: ObjectType;
   heightM: number;
+  /** выбранный рисунок запоминается для названия (Б-4) */
+  drawingId?: string;
   updatedAt: string;
 }
 

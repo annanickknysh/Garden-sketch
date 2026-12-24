@@ -25,5 +25,8 @@
   "M38 48 L38 60",
   "M62 44 L58 56",
   "M50 36 L50 54"
- ]
+ ],
+ "type": "perennial",
+ "heightM": 0.6,
+ "anchor": "base"
 }
