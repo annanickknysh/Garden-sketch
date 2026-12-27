@@ -3122,6 +3122,9 @@
     </div>
   {/if}
   <header class="head">
+    <button class="icon-btn" aria-label="К планам" title="К списку планов" onclick={() => go("#/")}
+      >⌂</button
+    >
     <button class="icon-btn" aria-label="Назад" onclick={back}>‹</button>
     <div class="titles">
       <span class="muted">Шаг {step} из 7</span>

@@ -69,6 +69,10 @@ test("поток: снимок → сетка 100 px → распознаны 4 
   await page.getByRole("button", { name: "Дальше" }).click();
   await expect(page.getByRole("heading", { name: "Что распознано" })).toBeVisible();
   await expect(page.locator(".stat-line")).toContainText("растений 4");
+
+  // из любого шага плана — сразу к списку планов
+  await page.getByRole("button", { name: "К планам" }).click();
+  await expect(page.getByRole("heading", { name: "Скетч сада" })).toBeVisible();
 });
 
 test("поток 4→7: высоты → вид → объёмы → скетч и PNG", async ({ page }) => {
