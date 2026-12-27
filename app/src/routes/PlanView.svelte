@@ -592,13 +592,14 @@
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const x = Math.max(0, Math.min(r.width, ((e.clientX - rect.left) / rect.width) * r.width));
     const y = Math.max(0, Math.min(r.height, ((e.clientY - rect.top) / rect.height) * r.height));
-    if (which === "plants") {
-      alignP1 = { x, y };
-      alignStage = "other";
-    } else {
-      alignP2 = { x, y };
+    if (which === "plants") alignP1 = { x, y };
+    else alignP2 = { x, y };
+    // порядок тапов любой: как только обе точки есть — совмещаем
+    if (alignP1 && alignP2) {
       void finishAlign();
+      return;
     }
+    alignStage = alignP1 ? "other" : "plants";
   }
 
   async function finishAlign() {
