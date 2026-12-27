@@ -24,7 +24,8 @@
     ViewConfig,
     ViewPoint,
   } from "../lib/db";
-  import { allNames, putName } from "../lib/db";
+  import { allNames, deleteSketch, getSketch, putSketch, putName } from "../lib/db";
+  import type { SketchRecord } from "../lib/db";
   import { OBJECT_TYPES, defaultTypeFor, ratioHeightNow, sizePx, typeInfo } from "../lib/types";
   import { toast } from "../lib/toast.svelte";
   import { downloadBlob, exportPlanZip, markBackup, safeFileName } from "../lib/transfer";
@@ -1912,6 +1913,7 @@
   let fs7 = $state(false);
   let lib7 = $state<Library | null>(null);
   let s7busy = $state(false);
+  let sketchMeta7 = $state<SketchRecord | null>(null);
   const sig7 = $derived(project ? planSignature(project) : "");
   const views7 = $derived(project?.views ?? []);
   const pic7 = $derived(
@@ -1953,6 +1955,47 @@
       });
     }
   });
+
+  $effect(() => {
+    if (step !== 7 || !project || !viewCfg) {
+      sketchMeta7 = null;
+      return;
+    }
+    const v = (project.views ?? []).find((x) => sameCfg(x.cfg, viewCfg));
+    if (!v) {
+      sketchMeta7 = null;
+      return;
+    }
+    const id = `${project.id}:${v.id}`;
+    void getSketch(id).then((rec) => (sketchMeta7 = rec ?? null)).catch(() => (sketchMeta7 = null));
+  });
+
+  function currentView7() {
+    return views7.find((x) => viewCfg && sameCfg(x.cfg, viewCfg)) ?? null;
+  }
+
+  async function saveSketch7(blob: Blob) {
+    const v = currentView7();
+    if (!v || !project) return;
+    const id = `${project.id}:${v.id}`;
+    const rec: SketchRecord = {
+      id,
+      projectId: project.id,
+      viewId: v.id,
+      name: v.name,
+      png: blob,
+      width: EXPORT_W,
+      height: EXPORT_H,
+      bytes: blob.size,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await putSketch(rec);
+      sketchMeta7 = rec;
+    } catch {
+      toast("Не удалось сохранить скетч в план");
+    }
+  }
 
   function sameCfg(a: ViewConfig, b: ViewConfig): boolean {
     return (
@@ -2011,6 +2054,7 @@
   }
 
   function deleteView7(id: string) {
+    if (project) void deleteSketch(`${project.id}:${id}`).catch(() => {});
     void saveCurrent({ views: views7.filter((x) => x.id !== id) });
   }
 
@@ -2077,6 +2121,7 @@
         toast("Не удалось собрать PNG");
         return;
       }
+      await saveSketch7(b);
       const url = URL.createObjectURL(b);
       const a = document.createElement("a");
       a.href = url;
@@ -4465,6 +4510,11 @@
             <button class="btn primary" onclick={download7} disabled={s7busy}>Сохранить PNG</button>
           </div>
           <p class="muted small">PNG 4:3, 3200 × 2400 точек, белый фон.</p>
+          {#if sketchMeta7}
+            <p class="muted small" data-testid="sketch-meta">
+              Скетч сохранён в план: {new Date(sketchMeta7.createdAt).toLocaleString("ru-RU")} · {sketchMeta7.width} × {sketchMeta7.height} · {(sketchMeta7.bytes / 1024).toFixed(0)} КБ
+            </p>
+          {/if}
         </div>
       </div>
     {:else if !project.objects || !project.objects.length}

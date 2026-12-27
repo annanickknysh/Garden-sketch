@@ -70,3 +70,48 @@ test("поток: снимок → сетка 100 px → распознаны 4 
   await expect(page.getByRole("heading", { name: "Что распознано" })).toBeVisible();
   await expect(page.locator(".stat-line")).toContainText("растений 4");
 });
+
+test("поток 4→7: высоты → вид → объёмы → скетч и PNG", async ({ page }) => {
+  const fixture = makePlan(path.join("test-results", "synthetic-plan-7.png"));
+  await page.goto("/#/");
+  await page.getByRole("button", { name: "Новый план" }).click();
+  await page.locator('input[type="file"]').first().setInputFiles(fixture);
+  await expect(page.getByRole("img", { name: "Снимок растений" })).toBeVisible();
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.getByText("Сетка найдена: шаг 100 px · 2 м в клетке")).toBeVisible();
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.locator(".stat-line")).toContainText("растений 4");
+
+  // шаг 4: подтвердить высоты всех четырёх растений
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.getByRole("heading", { name: "Типы и высоты" })).toBeVisible();
+  for (let i = 0; i < 4; i++) {
+    await page.getByRole("button", { name: "Высота верна" }).click();
+    await page.locator(".s4-panel").getByRole("button", { name: "Готово", exact: true }).click();
+  }
+  await expect(page.locator(".stat-line")).toContainText("все высоты подтверждены");
+  await page.getByRole("button", { name: "Дальше" }).click();
+
+  // шаг 5: две точки — откуда и куда смотрим
+  await expect(page.getByRole("heading", { name: "Откуда смотрим" })).toBeVisible();
+  const svg5 = page.locator(".s5-plan svg").first();
+  const b = await svg5.boundingBox();
+  if (!b) throw new Error("нет плана на шаге 5");
+  await page.mouse.click(b.x + b.width * 0.3, b.y + b.height * 0.75);
+  await page.mouse.click(b.x + b.width * 0.65, b.y + b.height * 0.3);
+  await page.getByRole("button", { name: "Дальше" }).click();
+
+  // шаг 6: объёмы построены
+  await expect(page.getByRole("heading", { name: "Объёмы" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Объёмы участка в перспективе" })).toBeVisible();
+  await page.getByRole("button", { name: "Дальше: скетч" }).click();
+
+  // шаг 7: виды, скетч, сохранение PNG в план и на диск
+  await expect(page.getByRole("heading", { name: "Скетч" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Сохранить PNG" })).toBeVisible();
+  const dl = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Сохранить PNG" }).click();
+  const download = await dl;
+  expect(download.suggestedFilename()).toMatch(/^sketch-.*\.png$/);
+  await expect(page.getByTestId("sketch-meta")).toContainText("3200 × 2400");
+});

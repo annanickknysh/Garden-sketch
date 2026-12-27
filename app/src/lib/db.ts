@@ -210,7 +210,7 @@ export interface NameRecord {
 }
 
 const DB_NAME = "garden-sketch";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDb(): Promise<IDBDatabase> {
@@ -224,6 +224,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains("names")) {
         db.createObjectStore("names", { keyPath: "name" });
+      }
+      if (!db.objectStoreNames.contains("sketches")) {
+        db.createObjectStore("sketches", { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -294,6 +297,54 @@ export async function putName(rec: NameRecord): Promise<void> {
   const db = await openDb();
   const tx = db.transaction("names", "readwrite");
   tx.objectStore("names").put(JSON.parse(JSON.stringify(rec)));
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+
+/** Сохранённый скетч (PNG) как сущность плана: один файл на вид */
+export interface SketchRecord {
+  id: string;
+  projectId: string;
+  viewId: string;
+  name: string;
+  png: Blob;
+  width: number;
+  height: number;
+  bytes: number;
+  createdAt: string;
+}
+
+export async function getSketch(id: string): Promise<SketchRecord | undefined> {
+  const db = await openDb();
+  return (await request(db.transaction("sketches").objectStore("sketches").get(id))) as
+    | SketchRecord
+    | undefined;
+}
+
+export async function allSketches(): Promise<SketchRecord[]> {
+  const db = await openDb();
+  const list = await request(db.transaction("sketches").objectStore("sketches").getAll());
+  return list as SketchRecord[];
+}
+
+export async function putSketch(rec: SketchRecord): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("sketches", "readwrite");
+  tx.objectStore("sketches").put(rec);
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("aborted"));
+  });
+}
+
+export async function deleteSketch(id: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("sketches", "readwrite");
+  tx.objectStore("sketches").delete(id);
   await new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
