@@ -249,7 +249,9 @@
       gridDone = false;
       ringsError = "";
       ringsDone = false;
-      await saveCurrent({ rasters, grid: null, scale: null, otherGrid: null, align: null });
+      // новый снимок меняет геометрию: прежние объекты (распознанные по одному
+      // снимку) больше не соответствуют плану — распознаем заново на шаге 3
+      await saveCurrent({ rasters, grid: null, scale: null, otherGrid: null, align: null, objects: null });
       alignChecked = false;
       needAlign = false;
       alignStage = "none";
