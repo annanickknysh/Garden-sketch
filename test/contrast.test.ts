@@ -37,3 +37,18 @@ test("контраст токенов app.css не ниже 4.5:1", () => {
     assert.ok(r >= 4.5, `${fg} на ${bg}: ${r.toFixed(2)} < 4.5`);
   }
 });
+
+test("аудит компонентов: текстовые цвета задаются токенами (кроме #fff на акценте)", () => {
+  const files = ["app/src/app.css", "app/src/routes/PlanView.svelte"];
+  const literal: { file: string; line: number; color: string }[] = [];
+  for (const f of files) {
+    const lines = fs.readFileSync(f, "utf8").split("\n");
+    lines.forEach((line, i) => {
+      const m = line.match(/^\s*color:\s*(#[0-9a-fA-F]{3,6})\s*;/);
+      if (m && m[1]!.toLowerCase() !== "#fff" && m[1]!.toLowerCase() !== "#ffffff") {
+        literal.push({ file: f, line: i + 1, color: m[1]! });
+      }
+    });
+  }
+  assert.deepEqual(literal, [], `хардкод текстового цвета: ${JSON.stringify(literal)}`);
+});
