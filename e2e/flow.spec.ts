@@ -114,4 +114,19 @@ test("поток 4→7: высоты → вид → объёмы → скетч 
   const download = await dl;
   expect(download.suggestedFilename()).toMatch(/^sketch-.*\.png$/);
   await expect(page.getByTestId("sketch-meta")).toContainText("3200 × 2400");
+
+  // «Новый вид» с шага 7: возврат на шаг 5, новый вид добавляется, прежний остаётся
+  await page.getByRole("button", { name: "+ Новый вид" }).click();
+  await expect(page.getByRole("heading", { name: "Откуда смотрим" })).toBeVisible();
+  const b2 = await page.locator(".s5-plan svg").first().boundingBox();
+  if (!b2) throw new Error("нет плана на шаге 5 (новый вид)");
+  await page.mouse.click(b2.x + b2.width * 0.45, b2.y + b2.height * 0.8);
+  await page.mouse.click(b2.x + b2.width * 0.7, b2.y + b2.height * 0.2);
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.getByRole("heading", { name: "Объёмы" })).toBeVisible();
+  await page.getByRole("button", { name: "Дальше: скетч" }).click();
+  await expect(page.getByRole("heading", { name: "Скетч" })).toBeVisible();
+  await expect(page.locator(".s7-view")).toHaveCount(2);
+  await expect(page.locator(".s7-view").nth(0).getByLabel("Название вида")).toHaveValue("Вид 1");
+  await expect(page.locator(".s7-view").nth(1).getByLabel("Название вида")).toHaveValue("Вид 2");
 });

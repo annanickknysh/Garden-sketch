@@ -1939,22 +1939,26 @@
     }
   });
 
-  // первый заход на шаг 7 — вид из шага 5 становится первым видом плана
+  // шаг 7: текущий вид из шага 5 сохраняется как новый вид плана, если его ещё нет
   $effect(() => {
-    if (step === 7 && project && project.view && !(project.views && project.views.length)) {
-      const now = Date.now();
-      void saveCurrent({
-        views: [
-          {
-            id: crypto.randomUUID(),
-            name: "Вид 1",
-            cfg: { ...project.view },
-            sig: planSignature(project),
-            createdAt: now,
-            updatedAt: now,
-          },
-        ],
-      });
+    if (step === 7 && project && project.view) {
+      const v = project.views ?? [];
+      if (!v.some((x) => sameCfg(x.cfg, project.view!))) {
+        const now = Date.now();
+        void saveCurrent({
+          views: [
+            ...v,
+            {
+              id: crypto.randomUUID(),
+              name: `Вид ${v.length + 1}`,
+              cfg: { ...project.view },
+              sig: planSignature(project),
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        });
+      }
     }
   });
 
@@ -2013,23 +2017,28 @@
     );
   }
 
-  function newView7() {
+  /** «Новый вид»: сохраняем текущий вид и возвращаемся на шаг 5 —
+   *  два тапа задают новый вид, прежний остаётся в списке. */
+  async function newView7() {
     if (!project?.view) return;
     const v = project.views ?? [];
     const now = Date.now();
-    void saveCurrent({
-      views: [
-        ...v,
-        {
-          id: crypto.randomUUID(),
-          name: `Вид ${v.length + 1}`,
-          cfg: { ...project.view },
-          sig: sig7,
-          createdAt: now,
-          updatedAt: now,
-        },
-      ],
-    });
+    const views = v.some((x) => sameCfg(x.cfg, project.view!))
+      ? v
+      : [
+          ...v,
+          {
+            id: crypto.randomUUID(),
+            name: `Вид ${v.length + 1}`,
+            cfg: { ...project.view },
+            sig: sig7,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ];
+    const pid = project.id;
+    await saveCurrent({ views, view: null, step: 5 });
+    go(`#/plan/${pid}/step/5`);
   }
 
   function pickView7(id: string) {
