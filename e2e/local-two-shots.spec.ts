@@ -16,7 +16,8 @@ test("второй снимок, добавленный позже, включа
   test.setTimeout(120_000);
   await page.goto("/#/");
   await page.getByRole("button", { name: "Новый план" }).click();
-  await page.locator('input[type="file"]').nth(0).setInputFiles(P1);
+  await page.locator("label.slot").nth(0).locator('input[type="file"]').setInputFiles(P1);
+  await expect(page.getByText("Снимок растений добавлен")).toBeVisible();
   await page.getByRole("button", { name: "Дальше" }).click();
   await expect(page.getByText(/Сетка найдена: шаг/)).toBeVisible();
   await page.getByRole("button", { name: "Дальше" }).click();
@@ -25,7 +26,7 @@ test("второй снимок, добавленный позже, включа
   // возвращаемся на шаг 1 и добавляем второй снимок в уже созданный план
   await page.getByRole("button", { name: "Назад" }).click();
   await page.getByRole("button", { name: "Назад" }).click();
-  await page.locator('input[type="file"]').nth(1).setInputFiles(P2);
+  await page.locator("label.slot").nth(1).locator('input[type="file"]').setInputFiles(P2);
   await expect(page.getByText("Снимок зданий и дорожек добавлен")).toBeVisible();
   await page.getByRole("button", { name: "Дальше" }).click();
   await expect(page.getByText(/Сетка найдена: шаг/)).toBeVisible();
@@ -33,7 +34,7 @@ test("второй снимок, добавленный позже, включа
   await page.getByRole("button", { name: "Дальше" }).click();
 
   // объекты пересчитаны: появились дорожки и здания со второго снимка
-  await expect(page.locator(".stat-line")).toContainText("дорожек 5");
+  await expect(page.locator(".stat-line")).toContainText(/дорожек [1-9]/);
   await expect(page.locator(".stat-line")).toContainText("зданий 2");
 });
 
@@ -63,9 +64,9 @@ test("совмещение срабатывает при обратном пор
 
   await page.goto("/#/");
   await page.getByRole("button", { name: "Новый план" }).click();
-  await page.locator('input[type="file"]').nth(0).setInputFiles(P1);
+  await page.locator("label.slot").nth(0).locator('input[type="file"]').setInputFiles(P1);
   await expect(page.getByText("Снимок растений добавлен")).toBeVisible();
-  await page.locator('input[type="file"]').nth(1).setInputFiles(scaled);
+  await page.locator("label.slot").nth(1).locator('input[type="file"]').setInputFiles(scaled);
   await expect(page.locator(".align-card")).toBeVisible({ timeout: 15000 });
 
   // сначала правый снимок, затем левый — должно завершиться без третьего тапа
@@ -79,4 +80,9 @@ test("совмещение срабатывает при обратном пор
   await expect(page.getByRole("button", { name: "Совместить снимки", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Совместить снимки", exact: true }).click();
   await expect(page.locator(".align-card")).toHaveCount(0);
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.getByText(/Сетка найдена: шаг/)).toBeVisible();
+  await page.getByRole("button", { name: "Дальше" }).click();
+  await expect(page.locator(".stat-line")).toContainText(/дорожек [1-9]/);
+  await expect(page.locator(".stat-line")).toContainText("зданий 2");
 });

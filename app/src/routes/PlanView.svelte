@@ -600,6 +600,8 @@
       const auto = g1 && g2 ? gridAutoAlign(g1, g2) : p.width === o.width && p.height === o.height ? { k: 1, ax1: 0, ay1: 0, ax2: 0, ay2: 0 } : null;
       if (auto) {
         patch.align = auto;
+        // прежние объекты могли быть посчитаны без совмещения — пересчитаем на шаге 3
+        if (project.objects?.length) patch.objects = null;
         needAlign = false;
       } else {
         needAlign = true;
@@ -675,6 +677,8 @@
     const k = g1 && g2 ? g1.cellPx / g2.cellPx : 1;
     await saveCurrent({
       align: { k, ax1: alignP1.x, ay1: alignP1.y, ax2: alignP2.x, ay2: alignP2.y },
+      // геометрия дорожек/зданий меняется — старые объекты больше не годятся
+      objects: project.objects?.length ? null : project.objects,
     });
     needAlign = false;
     alignStage = "none";
