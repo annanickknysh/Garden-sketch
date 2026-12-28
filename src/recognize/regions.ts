@@ -15,6 +15,8 @@ export interface ShapeRegion {
   /** ширина полосы (для дорожек), пиксели */
   widthPx: number;
   confidence: number;
+  /** дорожка найдена как залитая полоса, а не как замкнутый контур */
+  filled?: boolean;
 }
 
 interface Comp {
@@ -328,5 +330,50 @@ export function detectPaths(img: ImageLike, minAreaPx = 400): ShapeRegion[] {
       confidence: width < 3 ? 0.4 : 0.85,
     });
   }
-  return out.sort((a, b) => b.areaPx - a.areaPx);
+
+  // Дорожки бывают нарисованы не контуром, а залитой полосой (песочная
+  // заливка). Внутри такой полосы нет большого светлого «фона», поэтому
+  // старый поиск замкнутых просветов её не видит. Заливку замыкаем (это
+  // склеивает полосу, разрезанную линиями сетки) и берём как отдельную
+  // дорожку; контуры с большим светлым нутром пропускаем — их уже нашли выше.
+  const filledMask = closeMask(ink, w, h, 2);
+  const filled = labelMask(filledMask, w, h, Math.max(600, Math.min(minAreaPx * 3, 2000)));
+  const inside = (poly: Pt[], x: number, y: number) => {
+    let hit = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i]!;
+      const b = poly[j]!;
+      if (a.y > y !== b.y > y && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) hit = !hit;
+    }
+    return hit;
+  };
+  const used = new Set<ShapeRegion>();
+  for (const c of filled.comps) {
+    if (c.area < 1500) continue;
+    const raw = traceBoundary(
+      (x, y) => filled.labels[y * w + x] === c.id,
+      w,
+      h,
+      c.sx,
+      c.sy,
+    );
+    if (raw.length < 8) continue;
+    const polygon = simplifyClosed(raw, 2);
+    if (polygon.length < 3) continue;
+    const holes = out.filter((r) => inside(polygon, r.centroid.x, r.centroid.y));
+    const holeArea = holes.reduce((s, r) => s + r.areaPx, 0);
+    if (holeArea > c.area * 0.5) continue; // это контур, а не заливка
+    for (const h of holes) used.add(h);
+    const per = perimeter(polygon);
+    const width = per > 0 ? (2 * c.area) / per : 0;
+    out.push({
+      polygon,
+      areaPx: c.area,
+      centroid: polygonCentroid(polygon),
+      widthPx: width,
+      confidence: 0.85,
+      filled: true,
+    });
+  }
+  return out.filter((r) => !used.has(r)).sort((a, b) => b.areaPx - a.areaPx);
 }

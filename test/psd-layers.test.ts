@@ -33,9 +33,9 @@ test("PSD: пруды — 3 контура (пруд и дорожки)", { skip
   assert.equal(detectWater(img).length, 3);
 });
 
-test("PSD: дорожки и настилы — 7 контуров", { skip: !image("Дорожки_И_Настилы") }, () => {
+test("PSD: дорожки и настилы — 7 контуров + залитый настил", { skip: !image("Дорожки_И_Настилы") }, () => {
   const img = image("Дорожки_И_Настилы")!;
-  assert.equal(detectPaths(img).length, 7);
+  assert.equal(detectPaths(img).length, 8);
 });
 
 test("PSD: здания — 4 контура без мелких скамей", { skip: !image("Здания_Стоят") }, () => {

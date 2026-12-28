@@ -473,7 +473,11 @@
         };
       };
       for (const s of detS.water) objects.push(shapeObj(s, "pond"));
-      for (const s of detS.paths) objects.push(shapeObj(s, "path"));
+      for (const s of detS.paths) {
+        // на снимке растений залитые охристые пятна — не дорожки; их берём только со второго снимка
+        if (source === raster && s.filled) continue;
+        objects.push(shapeObj(s, "path"));
+      }
       for (const s of detS.buildings) {
         const poly = s.polygon.map(mapPt);
         const c = centerOf(poly);
