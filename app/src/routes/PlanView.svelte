@@ -141,6 +141,15 @@
   let alignStage = $state<"none" | "plants" | "other">("none");
   let alignP1 = $state<{ x: number; y: number } | null>(null);
   let alignP2 = $state<{ x: number; y: number } | null>(null);
+  let alignDrag = $state<{
+    which: "plants" | "other";
+    w: number;
+    h: number;
+    dispW: number;
+    dispH: number;
+    x: number;
+    y: number;
+  } | null>(null);
   let newBusy = $state(false);
   let pendingNew = $state<{
     raster: Raster;
@@ -554,8 +563,26 @@
     return detectGrid(data);
   }
 
-  /** Совмещение двух снимков (Т-1.3): одинаковые по размеру и масштабу — без вопросов,
-   *  иначе просим общую точку. */
+  /** Автосовмещение по сеткам: k — отношение шагов, сдвиг — разница фаз линий
+   *  (берём ближайшую к нулю, чтобы снимки «без смещения» совпали без тапов). */
+  function gridAutoAlign(g1: Pick<GridInfo, "cellPx" | "cellX" | "cellY" | "offsetX" | "offsetY">, g2: Pick<GridInfo, "cellPx" | "cellX" | "cellY" | "offsetX" | "offsetY">): RasterAlign | null {
+    const k = g1.cellPx / g2.cellPx;
+    if (Math.abs(k - 1) > 0.015) return null;
+    if (Math.abs(g1.cellX / g2.cellX - k) > 0.02 || Math.abs(g1.cellY / g2.cellY - k) > 0.02) return null;
+    const wrap = (v: number, c: number) => {
+      let r = ((v % c) + c) % c;
+      if (r > c / 2) r -= c;
+      return r;
+    };
+    const ax1 = wrap(g1.offsetX - g2.offsetX * k, g1.cellX);
+    const ay1 = wrap(g1.offsetY - g2.offsetY * k, g1.cellY);
+    // сдвиг меньше четверти клетки — это несовпадение фаз, а не перенос на клетку
+    if (Math.abs(ax1) > g1.cellX * 0.25 || Math.abs(ay1) > g1.cellY * 0.25) return null;
+    return { k, ax1, ay1, ax2: 0, ay2: 0 };
+  }
+
+  /** Совмещение двух снимков (Т-1.3): по сеткам автоматически, если масштаб
+   *  и фаза совпали; иначе просим общую точку. */
   async function initAlign() {
     if (!project || alignBusy || alignChecked) return;
     alignBusy = true;
@@ -568,10 +595,11 @@
       const patch: Record<string, unknown> = {};
       if (!project.grid && g1) patch.grid = { kind: "plants", ...g1 };
       if (!project.otherGrid && g2) patch.otherGrid = { kind: "other", ...g2 };
-      const same = p.width === o.width && p.height === o.height;
-      const close = g1 && g2 ? Math.abs(g1.cellPx - g2.cellPx) / g1.cellPx <= 0.01 : true;
-      if (same && close) {
-        patch.align = { k: 1, ax1: 0, ay1: 0, ax2: 0, ay2: 0 };
+      // Автосовмещение по сеткам: одинаковый масштаб (шаг сетки с точностью 1,5%)
+      // и фаза линий совпадает — снимки сняты без смещения, точки не нужны.
+      const auto = g1 && g2 ? gridAutoAlign(g1, g2) : p.width === o.width && p.height === o.height ? { k: 1, ax1: 0, ay1: 0, ax2: 0, ay2: 0 } : null;
+      if (auto) {
+        patch.align = auto;
         needAlign = false;
       } else {
         needAlign = true;
@@ -586,20 +614,58 @@
     }
   }
 
-  function tapAlign(e: MouseEvent, which: "plants" | "other") {
+  /** Точка ставится и двигается перетаскиванием; после отпускания не завершаем
+   *  совмещение — обе точки можно уточнять, применяем по кнопке «Совместить». */
+  function alignPointerDown(e: PointerEvent, which: "plants" | "other") {
+    const r = which === "plants" ? plants : other;
+    const btn = e.currentTarget as HTMLElement;
+    if (!r) return;
+    e.preventDefault();
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {
+      /* указатель уже отпущен */
+    }
+    const rect = btn.getBoundingClientRect();
+    alignDrag = { which, w: r.width, h: r.height, dispW: rect.width, dispH: rect.height, x: e.clientX, y: e.clientY };
+    moveAlignPoint(e, which, rect);
+  }
+
+  function moveAlignPoint(e: PointerEvent, which: "plants" | "other", rect: DOMRect) {
     const r = which === "plants" ? plants : other;
     if (!r) return;
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const x = Math.max(0, Math.min(r.width, ((e.clientX - rect.left) / rect.width) * r.width));
     const y = Math.max(0, Math.min(r.height, ((e.clientY - rect.top) / rect.height) * r.height));
     if (which === "plants") alignP1 = { x, y };
     else alignP2 = { x, y };
-    // порядок тапов любой: как только обе точки есть — совмещаем
-    if (alignP1 && alignP2) {
-      void finishAlign();
-      return;
-    }
     alignStage = alignP1 ? "other" : "plants";
+    if (alignDrag) alignDrag = { ...alignDrag, x: e.clientX, y: e.clientY };
+  }
+
+  function alignPointerMove(e: PointerEvent, which: "plants" | "other") {
+    if (!alignDrag || alignDrag.which !== which) return;
+    const btn = e.currentTarget as HTMLElement;
+    e.preventDefault();
+    moveAlignPoint(e, which, btn.getBoundingClientRect());
+  }
+
+  function alignPointerUp(e: PointerEvent, which: "plants" | "other") {
+    if (!alignDrag || alignDrag.which !== which) return;
+    const btn = e.currentTarget as HTMLElement;
+    e.preventDefault();
+    moveAlignPoint(e, which, btn.getBoundingClientRect());
+    alignDrag = null;
+  }
+
+  function alignLoupeStyle() {
+    if (!alignDrag) return "";
+    const r = alignDrag.which === "plants" ? plants : other;
+    if (!r) return "";
+    const px = (alignDrag.which === "plants" ? alignP1 : alignP2) ?? { x: 0, y: 0 };
+    const bx = (px.x / alignDrag.w) * alignDrag.dispW;
+    const by = (px.y / alignDrag.h) * alignDrag.dispH;
+    const z = 4;
+    return `background-image:url(${r.dataUrl});background-size:${alignDrag.dispW * z}px ${alignDrag.dispH * z}px;background-position:${-(bx * z - 64)}px ${-(by * z - 64)}px;`;
   }
 
   async function finishAlign() {
@@ -3269,24 +3335,40 @@
         <strong>Совместить снимки</strong>
         <p class="muted">
           Снимки сняты с разным приближением или положением холста. Коснитесь на обоих одну и ту же
-          точку плана — например, угол клетки.
+          точку плана — например, угол клетки. Точку можно вести пальцем, а затем нажать «Совместить».
         </p>
         <div class="align-grid">
           <div class="align-cell">
             <span class="muted small">Снимок растений</span>
-            <button type="button" class="align-pick" aria-label="Отметить точку на снимке растений" onclick={(e) => tapAlign(e, "plants")}>
-              <img src={plants.dataUrl} alt="Снимок растений" />
+            <button
+              type="button"
+              class="align-pick"
+              aria-label="Отметить точку на снимке растений"
+              onpointerdown={(e) => alignPointerDown(e, "plants")}
+              onpointermove={(e) => alignPointerMove(e, "plants")}
+              onpointerup={(e) => alignPointerUp(e, "plants")}
+              onpointercancel={(e) => alignPointerUp(e, "plants")}
+            >
+              <img src={plants.dataUrl} alt="Снимок растений" draggable="false" />
               {#if alignP1}
-                <span class="align-dot" style={alignDotStyle(alignP1, plants)}></span>
+                <span class={alignDrag?.which === "plants" ? "align-dot fine" : "align-dot"} style={alignDotStyle(alignP1, plants)}></span>
               {/if}
             </button>
           </div>
           <div class="align-cell">
             <span class="muted small">Здания и дорожки</span>
-            <button type="button" class="align-pick" aria-label="Отметить ту же точку на снимке зданий и дорожек" onclick={(e) => tapAlign(e, "other")}>
-              <img src={other.dataUrl} alt="Снимок зданий и дорожек" />
+            <button
+              type="button"
+              class="align-pick"
+              aria-label="Отметить ту же точку на снимке зданий и дорожек"
+              onpointerdown={(e) => alignPointerDown(e, "other")}
+              onpointermove={(e) => alignPointerMove(e, "other")}
+              onpointerup={(e) => alignPointerUp(e, "other")}
+              onpointercancel={(e) => alignPointerUp(e, "other")}
+            >
+              <img src={other.dataUrl} alt="Снимок зданий и дорожек" draggable="false" />
               {#if alignP2}
-                <span class="align-dot" style={alignDotStyle(alignP2, other)}></span>
+                <span class={alignDrag?.which === "other" ? "align-dot fine" : "align-dot"} style={alignDotStyle(alignP2, other)}></span>
               {/if}
             </button>
           </div>
@@ -3298,7 +3380,18 @@
               ? "2 · Теперь та же точка на снимке зданий и дорожек."
               : ""}
         </p>
+        <button
+          class="btn primary block"
+          disabled={!alignP1 || !alignP2}
+          onclick={() => void finishAlign()}>Совместить снимки</button
+        >
       </div>
+      {#if alignDrag}
+        <div class="align-loupe" style={alignLoupeStyle()} aria-hidden="true">
+          <span class="align-loupe-x"></span>
+          <span class="align-loupe-y"></span>
+        </div>
+      {/if}
     {/if}
     {#if project.align && plants && other && alignStage === "none"}
       <button class="btn small" onclick={redoAlign}>Совместить снимки заново</button>
@@ -4874,10 +4967,21 @@
   }
   .align-pick img { display: block; width: 100%; height: auto; }
   .align-dot {
-    position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
-    background: var(--accent); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--accent);
-    pointer-events: none;
+    position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%;
+    background: var(--accent); border: 1.5px solid #fff; box-shadow: 0 0 0 1px var(--accent);
+    pointer-events: none; transform: translateZ(0);
   }
+  .align-dot.fine { width: 4px; height: 4px; margin: -2px 0 0 -2px; box-shadow: none; border-width: 1px; }
+  .align-pick { touch-action: none; }
+  .align-loupe {
+    position: fixed; left: 50%; top: 92px; transform: translateX(-50%);
+    width: 128px; height: 128px; border-radius: 50%; z-index: 90;
+    border: 2px solid var(--accent); background-color: #fff; background-repeat: no-repeat;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28); pointer-events: none; overflow: hidden;
+  }
+  .align-loupe-x, .align-loupe-y { position: absolute; background: rgba(29, 78, 216, 0.65); }
+  .align-loupe-x { left: 50%; top: 50%; width: 18px; height: 1px; margin-left: -9px; }
+  .align-loupe-y { left: 50%; top: 50%; width: 1px; height: 18px; margin-top: -9px; }
   .name-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
   .name-row input {
     min-height: 34px; border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; background: #fff;

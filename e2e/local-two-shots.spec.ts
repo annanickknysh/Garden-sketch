@@ -29,6 +29,7 @@ test("второй снимок, добавленный позже, включа
   await expect(page.getByText("Снимок зданий и дорожек добавлен")).toBeVisible();
   await page.getByRole("button", { name: "Дальше" }).click();
   await expect(page.getByText(/Сетка найдена: шаг/)).toBeVisible();
+  await expect(page.locator(".align-card")).toHaveCount(0); // одинаковые снимки — автосовмещение
   await page.getByRole("button", { name: "Дальше" }).click();
 
   // объекты пересчитаны: появились дорожки и здания со второго снимка
@@ -40,18 +41,20 @@ test("совмещение срабатывает при обратном пор
   test.skip(!enabled, "нет LOCAL_REF=1 или локальных снимков");
   test.setTimeout(120_000);
   // второй снимок меньшего размера — включится ручное совмещение
-  const src = PNG.sync.read(fs.readFileSync(P2));
-  const w = Math.round(src.width * 0.7);
-  const h = Math.round(src.height * 0.7);
+  const baseImg = PNG.sync.read(fs.readFileSync(P2));
+  const w = Math.round(baseImg.width * 0.7);
+  const h = Math.round(baseImg.height * 0.7);
   const small = new PNG({ width: w, height: h });
   for (let y = 0; y < h; y++) {
+    const sy = Math.min(baseImg.height - 1, Math.floor(y / 0.7));
     for (let x = 0; x < w; x++) {
-      const si = (y * src.width + x) * 4;
+      const sx = Math.min(baseImg.width - 1, Math.floor(x / 0.7));
+      const si = (sy * baseImg.width + sx) * 4;
       const di = (y * w + x) * 4;
-      small.data[di] = src.data[si]!;
-      small.data[di + 1] = src.data[si + 1]!;
-      small.data[di + 2] = src.data[si + 2]!;
-      small.data[di + 3] = src.data[si + 3]!;
+      small.data[di] = baseImg.data[si]!;
+      small.data[di + 1] = baseImg.data[si + 1]!;
+      small.data[di + 2] = baseImg.data[si + 2]!;
+      small.data[di + 3] = baseImg.data[si + 3]!;
     }
   }
   fs.mkdirSync("test-results", { recursive: true });
@@ -61,7 +64,7 @@ test("совмещение срабатывает при обратном пор
   await page.goto("/#/");
   await page.getByRole("button", { name: "Новый план" }).click();
   await page.locator('input[type="file"]').nth(0).setInputFiles(P1);
-  await page.waitForTimeout(400);
+  await expect(page.getByText("Снимок растений добавлен")).toBeVisible();
   await page.locator('input[type="file"]').nth(1).setInputFiles(scaled);
   await expect(page.locator(".align-card")).toBeVisible({ timeout: 15000 });
 
@@ -73,5 +76,7 @@ test("совмещение срабатывает при обратном пор
   if (!bo || !bp) throw new Error("нет миниатюр совмещения");
   await otherBtn.click({ position: { x: bo.width * 0.4, y: bo.height * 0.3 } });
   await plantsBtn.click({ position: { x: bp.width * 0.35, y: bp.height * 0.25 } });
+  await expect(page.getByRole("button", { name: "Совместить снимки", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Совместить снимки", exact: true }).click();
   await expect(page.locator(".align-card")).toHaveCount(0);
 });
