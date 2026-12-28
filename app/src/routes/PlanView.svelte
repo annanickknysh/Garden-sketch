@@ -601,7 +601,11 @@
       if (auto) {
         patch.align = auto;
         // прежние объекты могли быть посчитаны без совмещения — пересчитаем на шаге 3
-        if (project.objects?.length) patch.objects = null;
+        if (project.objects?.length) {
+          patch.objects = null;
+          ringsDone = false;
+          ringsError = "";
+        }
         needAlign = false;
       } else {
         needAlign = true;
@@ -680,6 +684,8 @@
       // геометрия дорожек/зданий меняется — старые объекты больше не годятся
       objects: project.objects?.length ? null : project.objects,
     });
+    ringsDone = false;
+    ringsError = "";
     needAlign = false;
     alignStage = "none";
     alignChecked = true;
@@ -1183,6 +1189,16 @@
       })
       .filter((x): x is { id: string; o: PlanObject; num: number } => x !== null),
   );
+
+  const ghost2Style = $derived.by(() => {
+    if (!other || !project?.align || !gridRaster || gridRaster.kind !== "plants") return null;
+    const al = project.align;
+    const k = al.k;
+    const left = ((al.ax1 - al.ax2 * k) / gridRaster.width) * 100;
+    const top = ((al.ay1 - al.ay2 * k) / gridRaster.height) * 100;
+    const width = (other.width * k / gridRaster.width) * 100;
+    return `left:${left}%;top:${top}%;width:${width}%;`;
+  });
 
   const showAlignCard = $derived(
     Boolean(!pendingNew && plants && other && (alignStage !== "none" || needAlign || misaligned)),
@@ -3428,6 +3444,14 @@
 
       <div class="plan-wrap">
         <img src={gridRaster.dataUrl} alt="План" />
+        {#if ghost2Style}
+          <img
+            class="align-ghost"
+            src={other!.dataUrl}
+            alt="Совмещённый снимок зданий и дорожек"
+            style={ghost2Style}
+          />
+        {/if}
         <svg
           viewBox={`0 0 ${gridRaster.width} ${gridRaster.height}`}
           role="presentation"
@@ -4731,6 +4755,7 @@
   .status { margin-bottom: 10px; font-weight: 600; color: var(--accent); }
   .plan-wrap { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #fff; margin-bottom: 12px; }
   .plan-wrap img { display: block; width: 100%; height: auto; }
+  .plan-wrap img.align-ghost { position: absolute; opacity: 0.4; pointer-events: none; mix-blend-mode: multiply; }
   .plan-wrap svg { position: absolute; inset: 0; width: 100%; height: 100%; }
   .plan-wrap svg.measuring { cursor: crosshair; }
   .plan-wrap svg line { stroke: rgba(35, 84, 180, 0.45); stroke-width: 1.4; vector-effect: non-scaling-stroke; }
