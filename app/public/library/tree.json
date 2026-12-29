@@ -37,5 +37,6 @@
  ],
  "type": "tree",
  "heightM": 5,
- "anchor": "base"
+ "anchor": "base",
+ "image": "tree.png"
 }

@@ -4042,19 +4042,30 @@
                         onclick={() => setDrawing(d.id)}
                       >
                         <svg viewBox="0 0 100 100" aria-hidden="true">
-                          {#if d.fill}
-                            <path d={d.fill} fill="#ffffff" />
-                          {/if}
-                          {#each d.strokes as s}
-                            <path
-                              d={s}
-                              fill="none"
-                              stroke="#1f1f1f"
-                              stroke-width="2.4"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
+                          {#if d.imageData}
+                            <image
+                              href={d.imageData}
+                              x="0"
+                              y="0"
+                              width="100"
+                              height="100"
+                              preserveAspectRatio="none"
                             />
-                          {/each}
+                          {:else}
+                            {#if d.fill}
+                              <path d={d.fill} fill="#ffffff" />
+                            {/if}
+                            {#each d.strokes as s}
+                              <path
+                                d={s}
+                                fill="none"
+                                stroke="#1f1f1f"
+                                stroke-width="2.4"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                              />
+                            {/each}
+                          {/if}
                         </svg>
                         <span>{d.label}</span>
                       </button>

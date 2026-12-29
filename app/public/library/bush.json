@@ -33,5 +33,6 @@
  ],
  "type": "bush",
  "heightM": 1.2,
- "anchor": "base"
+ "anchor": "base",
+ "image": "bush.png"
 }

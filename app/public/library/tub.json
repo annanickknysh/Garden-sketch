@@ -26,5 +26,6 @@
  ],
  "type": "tub",
  "heightM": 1.1,
- "anchor": "base"
+ "anchor": "base",
+ "image": "tub.png"
 }

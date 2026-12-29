@@ -28,6 +28,10 @@ export interface LibDrawing {
   base: [number, number];
   fill?: string | null;
   strokes: string[];
+  /** PNG-силуэт из макетов (имя файла в library/) */
+  image?: string;
+  /** тот же PNG как data:URL — нужен для экспорта SVG→PNG без внешних запросов */
+  imageData?: string;
 }
 
 export interface Library {
@@ -75,6 +79,22 @@ export async function loadLibrary(): Promise<Library> {
         if (!r.ok) throw new Error(String(r.status));
         const d = (await r.json()) as LibDrawing;
         if (!d || typeof d.id !== "string" || !Array.isArray(d.strokes)) throw new Error("bad");
+        if (d.image) {
+          try {
+            const ir = await fetch(`${base}${d.image}`);
+            if (ir.ok) {
+              const blob = await ir.blob();
+              d.imageData = await new Promise<string>((resolve, reject) => {
+                const fr = new FileReader();
+                fr.onload = () => resolve(String(fr.result));
+                fr.onerror = () => reject(fr.error);
+                fr.readAsDataURL(blob);
+              });
+            }
+          } catch {
+            /* останется векторный рисунок, если PNG не загрузился */
+          }
+        }
         drawings[id] = d;
       } catch {
         errors.push(id); // один битый файл не ломает остальные (С-11)
@@ -331,16 +351,23 @@ export function buildSketchSvg(objects: PlanObject[], view: ViewConfig, opts: Sk
       const sx = widthPx / 100;
       const sy = heightPx / 100;
       const tr = `translate(${ub.x.toFixed(1)} ${box.y1.toFixed(1)}) scale(${sx.toFixed(4)} ${sy.toFixed(4)}) translate(-50 -100)`;
-      const lines = drawing.strokes
-        .map((d) => {
-          const common = `d="${d}" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"`;
-          const under = drawing.opaque
-            ? ""
-            : `<path ${common} stroke="#ffffff" stroke-width="${(lw + 3.2 * k).toFixed(2)}"/>`;
-          return `${under}<path ${common} stroke="${INK}" stroke-width="${lw.toFixed(2)}"/>`;
-        })
-        .join("");
-      const fill = drawing.opaque
+      // PNG-силуэт из макетов: детальный рисунок вместо векторных штрихов.
+      // В library PNG уже приведён к квадрату 512×512 с опорой внизу по центру.
+      const img = drawing.imageData
+        ? `<image href="${drawing.imageData}" x="0" y="0" width="100" height="100" preserveAspectRatio="none"/>`
+        : "";
+      const lines = img
+        ? img
+        : drawing.strokes
+            .map((d) => {
+              const common = `d="${d}" fill="none" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"`;
+              const under = drawing.opaque
+                ? ""
+                : `<path ${common} stroke="#ffffff" stroke-width="${(lw + 3.2 * k).toFixed(2)}"/>`;
+              return `${under}<path ${common} stroke="${INK}" stroke-width="${lw.toFixed(2)}"/>`;
+            })
+            .join("");
+      const fill = drawing.opaque && !img
         ? `${drawing.fill ? `<path d="${drawing.fill}" fill="#ffffff" stroke="none"/>` : ""}`
         : "";
       // ствол дерева закрывает то, что сзади (у кроны подложка — её заливка)

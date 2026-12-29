@@ -28,5 +28,6 @@
  ],
  "type": "perennial",
  "heightM": 0.6,
- "anchor": "base"
+ "anchor": "base",
+ "image": "perennial-broadleaf.png"
 }
