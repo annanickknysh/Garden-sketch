@@ -165,3 +165,49 @@ test("повторное совмещение пересчитывает объ�
   const after = await getPaths();
   expect(JSON.stringify(after.paths)).not.toBe(JSON.stringify(before.paths));
 });
+
+test("автосовмещение по сеткам важнее ручных точек", async ({ page }) => {
+  test.skip(!enabled, "нет LOCAL_REF=1 или локальных снимков");
+  test.setTimeout(90_000);
+  await page.goto("/#/");
+  await page.getByRole("button", { name: "Новый план" }).click();
+  await page.locator("label.slot").nth(0).locator('input[type="file"]').setInputFiles(P1);
+  await expect(page.getByText("Снимок растений добавлен")).toBeVisible();
+  await page.locator("label.slot").nth(1).locator('input[type="file"]').setInputFiles(P2);
+  await expect(page.getByText("Снимок зданий и дорожек добавлен")).toBeVisible();
+  await page.waitForTimeout(1200);
+  await page.getByRole("button", { name: "Совместить снимки заново" }).click();
+  await expect(page.locator(".align-card")).toBeVisible();
+  const pb = page.getByRole("button", { name: "Отметить точку на снимке растений" });
+  const ob = page.getByRole("button", { name: "Отметить ту же точку на снимке зданий и дорожек" });
+  const bp = await pb.boundingBox();
+  const bo = await ob.boundingBox();
+  await pb.click({ position: { x: bp!.width * 0.2, y: bp!.height * 0.2 } });
+  await ob.click({ position: { x: bo!.width * 0.6, y: bo!.height * 0.6 } });
+  await page.getByRole("button", { name: "Совместить снимки", exact: true }).click();
+  await expect(page.locator(".align-card")).toHaveCount(0);
+  await page.waitForTimeout(400);
+  const getAlign = async () =>
+    page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((res, rej) => {
+        const r = indexedDB.open("garden-sketch");
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      const all = await new Promise<any[]>((res, rej) => {
+        const tx = db.transaction("projects").objectStore("projects").getAll();
+        tx.onsuccess = () => res(tx.result);
+        tx.onerror = () => rej(tx.error);
+      });
+      return all[0].align;
+    });
+  const manual = await getAlign();
+  await page.reload();
+  await page.waitForTimeout(1200);
+  const auto = await getAlign();
+  expect(auto.k).toBeCloseTo(1, 2);
+  expect(Math.abs(auto.ax1 - auto.ax2 * auto.k)).toBeLessThan(2);
+  expect(
+    Math.abs(auto.ax1 - auto.ax2 * auto.k - (manual.ax1 - manual.ax2 * manual.k)),
+  ).toBeGreaterThan(10);
+});

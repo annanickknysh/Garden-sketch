@@ -603,15 +603,24 @@
       // и фаза линий совпадает — снимки сняты без смещения, точки не нужны.
       const auto = g1 && g2 ? gridAutoAlign(g1, g2) : p.width === o.width && p.height === o.height ? { k: 1, ax1: 0, ay1: 0, ax2: 0, ay2: 0 } : null;
       if (auto) {
-        patch.align = auto;
-        // прежние объекты могли быть посчитаны без совмещения — пересчитаем на шаге 3
-        if (project.objects?.length) {
+        // Совмещение по точкам могло быть задано вручную, но если сетки
+        // совпадают, оно лишнее: ставим автоматическое и пересчитываем объекты.
+        const cur = project.align;
+        const shiftX = (a: RasterAlign) => a.ax1 - a.ax2 * a.k;
+        const shiftY = (a: RasterAlign) => a.ay1 - a.ay2 * a.k;
+        const same =
+          cur &&
+          Math.abs(cur.k - auto.k) < 1e-4 &&
+          Math.abs(shiftX(cur) - shiftX(auto)) < 0.75 &&
+          Math.abs(shiftY(cur) - shiftY(auto)) < 0.75;
+        if (!same) {
+          patch.align = auto;
           patch.objects = null;
           ringsDone = false;
           ringsError = "";
         }
         needAlign = false;
-      } else {
+      } else if (!project.align) {
         needAlign = true;
         alignStage = "plants";
       }
@@ -1213,7 +1222,7 @@
   }
 
   $effect(() => {
-    if (step === 1 && project && plants && other && !project.align && !alignChecked && !alignBusy) void initAlign();
+    if (step === 1 && project && plants && other && !alignChecked && !alignBusy) void initAlign();
     if (step === 2 && project && !project.grid && !gridBusy && !gridDone) void ensureGrid();
     if (step === 3 && project && !project.objects && !ringsBusy && !ringsDone) void ensureRings();
   });
